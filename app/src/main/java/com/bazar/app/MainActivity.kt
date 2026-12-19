@@ -51,6 +51,11 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.NavType
+import androidx.navigation.navArgument
+import androidx.compose.material.icons.filled.LocalShipping
+import com.bazar.app.ui.ConsignmentDetailScreen
+import com.bazar.app.ui.ConsignmentScreen
 import com.bazar.app.data.InvType
 import com.bazar.app.ui.AccountingScreen
 import com.bazar.app.ui.BazarTheme
@@ -87,10 +92,25 @@ fun AppNav() {
             val type = entry.arguments?.getString("type") ?: InvType.SALE
             InvoicesScreen(nav, type)
         }
-        composable("invoice_edit?type={type}&copyFrom={copyFrom}") { entry ->
+        composable(
+            "invoice_edit?type={type}&copyFrom={copyFrom}&mode={mode}",
+            arguments = listOf(
+                navArgument("type") { type = NavType.StringType; defaultValue = InvType.SALE },
+                navArgument("copyFrom") { type = NavType.StringType; defaultValue = "0" },
+                navArgument("mode") { type = NavType.StringType; defaultValue = "" }
+            )
+        ) { entry ->
             val type = entry.arguments?.getString("type") ?: InvType.SALE
             val copyFrom = entry.arguments?.getString("copyFrom")?.toLongOrNull() ?: 0L
-            InvoiceEditorScreen(nav, type, copyFrom)
+            val mode = entry.arguments?.getString("mode") ?: ""
+            InvoiceEditorScreen(nav, type, copyFrom, mode)
+        }
+        composable("consignment") { ConsignmentScreen(nav) }
+        composable(
+            "consignment/{lotId}",
+            arguments = listOf(navArgument("lotId") { type = NavType.LongType })
+        ) { entry ->
+            ConsignmentDetailScreen(nav, entry.arguments?.getLong("lotId") ?: 0L)
         }
         composable("customers") { CustomersScreen(nav) }
         composable("suppliers") { SuppliersScreen(nav) }
@@ -204,12 +224,18 @@ fun HomeScreen(nav: NavHostController) {
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                HomeTile("الأمانات", "بضاعة المزارعين ومرتجع وتالف", Icons.Filled.LocalShipping, MaterialTheme.colorScheme.secondary, Modifier.weight(1f)) {
+                    nav.navigate("consignment")
+                }
                 HomeTile("التقارير", "أرباح وكشوف وإقفال", Icons.Filled.Assessment, MaterialTheme.colorScheme.tertiary, Modifier.weight(1f)) {
                     nav.navigate("reports")
                 }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 HomeTile("الإعدادات", "بيانات المركز والنسخ الاحتياطي", Icons.Filled.Settings, MaterialTheme.colorScheme.tertiary, Modifier.weight(1f)) {
                     nav.navigate("settings")
                 }
+                Spacer(Modifier.weight(1f))
             }
             Spacer(Modifier.height(8.dp))
         }

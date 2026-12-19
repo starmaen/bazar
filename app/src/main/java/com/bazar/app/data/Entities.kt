@@ -4,6 +4,7 @@ import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.Relation
+import com.bazar.app.util.round2
 
 // ---------- Enums as constants ----------
 object InvType {
@@ -66,6 +67,7 @@ object AccCode {
     const val COMMISSION_REV = "4100"
     const val PURCH_DISC = "4200"
     const val COGS = "5000"
+    const val FEES_REV = "4300" // رسوم وأجور محمّلة على الموردين (في بيع العمولة)
 }
 
 @Entity(tableName = "settings")
@@ -253,4 +255,74 @@ data class StockRow(
 data class PartyBalance(
     val partyId: Long,
     val balance: Double // debit - credit on the party account
+)
+
+// ---------- الأمانات: دفعات بضاعة المزارعين (لا تدخل مخزون المركز ولا قيوده) ----------
+object LotStatus {
+    const val OPEN = "OPEN"
+    const val SETTLED = "SETTLED"
+}
+
+object ConsEvent {
+    const val SALE = "SALE"       // بيع بفاتورة عمولة
+    const val RETURN = "RETURN"   // مرتجع إلى المالك
+    const val SPOIL = "SPOIL"     // بضاعة فاسدة / تالفة
+}
+
+@Entity(tableName = "consignment_lots")
+data class ConsignmentLot(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val supplierId: Long,
+    val supplierName: String,
+    val receiptInvoiceId: Long = 0,
+    val warehouseId: Long = 0,
+    val date: Long,
+    val status: String = LotStatus.OPEN,
+    val settledAt: Long = 0,
+    val note: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "consignment_lines")
+data class ConsignmentLine(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val lotId: Long,
+    val itemName: String,
+    val receivedQty: Double
+)
+
+@Entity(tableName = "consignment_events")
+data class ConsignmentEvent(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val lotId: Long,
+    val lineId: Long,
+    val type: String,
+    val qty: Double,
+    val date: Long,
+    val invoiceId: Long = 0,
+    val note: String = ""
+)
+
+data class LineSummary(
+    val lineId: Long,
+    val lotId: Long,
+    val itemName: String,
+    val received: Double,
+    val sold: Double,
+    val returned: Double,
+    val spoiled: Double
+) {
+    fun remaining(): Double = round2(received - sold - returned - spoiled)
+}
+
+/** كشف حساب دفعة أمانة (الفاتورة النهائية للمزارع). */
+data class Settlement(
+    val lot: ConsignmentLot,
+    val lines: List<LineSummary>,
+    val gross: Double,          // قيمة المبيع
+    val commission: Double,     // عمولة المركز
+    val fees: Double,           // أجور وحسميات متفرقة
+    val sellerDiscount: Double, // حسم البائع
+    val net: Double,            // صافي المستحق للمزارع من هذه الدفعة
+    val supplierBalance: Double // رصيد المزارع الدائن كله (ما علينا له)
 )

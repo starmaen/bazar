@@ -1,0 +1,57 @@
+package com.bazar.app.util
+
+import com.bazar.app.data.InvMode
+import com.bazar.app.data.InvType
+import com.bazar.app.data.Invoice
+
+/**
+ * حسابات الفاتورة في مكان واحد (تستخدمها الشاشة والمستودع والاختبارات) حتى لا تختلف الأرقام بينها.
+ *
+ * - فاتورة عادية (جملة/مفرق/شراء): الصافي = المجموع - الحسميات، وهو ما يدفعه الطرف الآخر.
+ * - فاتورة بيع بالعمولة: المشتري (التاجر) يدفع (المجموع - حسم البائع)، والمزارع يستحق الصافي
+ *   = المجموع - العمولة - الحسميات - الأجور - حسم البائع. العمولة تُخصم مرة واحدة فقط.
+ * - استلام أمانة: كميات فقط بلا قيمة مالية ولا قيود.
+ */
+data class InvoiceTotals(
+    val subtotal: Double,
+    val commission: Double,
+    val other: Double,
+    val fees: Double,
+    val sellerDiscount: Double,
+    val net: Double,
+    /** المبلغ المطلوب من الطرف الذي يسدد الفاتورة (التاجر في العمولة، وإلا الصافي). */
+    val payBase: Double
+)
+
+fun isCommissionSale(type: String, mode: String): Boolean =
+    type == InvType.SALE && mode == InvMode.COMMISSION
+
+fun isConsignmentReceipt(type: String, mode: String): Boolean =
+    type == InvType.PURCHASE && mode == InvMode.CONSIGNMENT
+
+fun computeTotals(
+    type: String,
+    mode: String,
+    itemTotals: List<Double>,
+    commission: Double,
+    other: Double,
+    fees: Double,
+    sellerDiscount: Double
+): InvoiceTotals {
+    val subtotal = round2(itemTotals.sumOf { round2(it) })
+    if (isConsignmentReceipt(type, mode)) {
+        return InvoiceTotals(subtotal, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    }
+    val commissionSale = isCommissionSale(type, mode)
+    val comm = if (commissionSale) round2(commission).coerceIn(0.0, subtotal) else 0.0
+    val o = round2(other).coerceAtLeast(0.0)
+    val f = round2(fees).coerceAtLeast(0.0)
+    val sd = round2(sellerDiscount).coerceAtLeast(0.0)
+    val net = round2(subtotal - comm - o - f - sd)
+    val payBase = if (commissionSale) round2(subtotal - sd) else net
+    return InvoiceTotals(subtotal, comm, o, f, sd, net, payBase)
+}
+
+/** المبلغ الذي يُسدَّد على الفاتورة (يختلف عن الصافي في فاتورة العمولة). */
+fun Invoice.payBase(): Double =
+    if (isCommissionSale(type, mode)) round2(subtotal - sellerDiscount) else net

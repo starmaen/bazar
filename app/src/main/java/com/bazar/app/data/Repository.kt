@@ -2,6 +2,10 @@ package com.bazar.app.data
 
 import androidx.room.withTransaction
 import com.bazar.app.util.AccException
+import com.bazar.app.util.computeTotals
+import com.bazar.app.util.fmtQty
+import com.bazar.app.util.isCommissionSale
+import com.bazar.app.util.isConsignmentReceipt
 import com.bazar.app.util.endOfYear
 import com.bazar.app.util.round2
 import com.bazar.app.util.startOfNextYear
@@ -23,6 +27,7 @@ class Repository(val db: AppDatabase) {
     private val paymentDao = db.paymentDao()
     private val accountDao = db.accountDao()
     private val entryDao = db.entryDao()
+    private val consDao = db.consignmentDao()
 
     private fun dr(accountId: Long, amount: Double, note: String = "") =
         EntryLine(accountId = accountId, debit = amount, note = note)
@@ -38,25 +43,29 @@ class Repository(val db: AppDatabase) {
         if (settingsDao.get() == null) {
             settingsDao.save(Settings(fiscalYear = yearOf(System.currentTimeMillis())))
         }
+        val defs = listOf(
+            Account(code = AccCode.CASH, name = "الصندوق", type = AccType.ASSET, isSystem = true),
+            Account(code = AccCode.INVENTORY, name = "المخزون (بضاعة)", type = AccType.ASSET, isSystem = true),
+            Account(code = AccCode.OPENING_EQ, name = "أرصدة أول المدة", type = AccType.EQUITY, isSystem = true),
+            Account(code = AccCode.RETAINED, name = "الأرباح المحتجزة", type = AccType.EQUITY, isSystem = true),
+            Account(code = AccCode.SALES, name = "إيرادات المبيعات", type = AccType.REVENUE, isSystem = true),
+            Account(code = AccCode.COMMISSION_REV, name = "إيرادات العمولة", type = AccType.REVENUE, isSystem = true),
+            Account(code = AccCode.PURCH_DISC, name = "حسميات وخصومات مشتريات", type = AccType.REVENUE, isSystem = true),
+            Account(code = AccCode.FEES_REV, name = "أجور وحسميات محمّلة على الموردين", type = AccType.REVENUE, isSystem = true),
+            Account(code = AccCode.COGS, name = "تكلفة المبيعات", type = AccType.EXPENSE, isSystem = true),
+            Account(code = "5100", name = "أجور نقل", type = AccType.EXPENSE, isSystem = true),
+            Account(code = "5110", name = "أجور عمال", type = AccType.EXPENSE, isSystem = true),
+            Account(code = "5120", name = "رواتب", type = AccType.EXPENSE, isSystem = true),
+            Account(code = "5190", name = "مصروفات جانبية أخرى", type = AccType.EXPENSE, isSystem = true),
+            Account(code = "1100", name = "ذمم الزبائن", type = AccType.ASSET, isSystem = true),
+            Account(code = "2100", name = "ذمم الموردين", type = AccType.LIABILITY, isSystem = true)
+        )
         if (accountDao.getAll().isEmpty()) {
-            val accounts = listOf(
-                Account(code = AccCode.CASH, name = "الصندوق", type = AccType.ASSET, isSystem = true),
-                Account(code = AccCode.INVENTORY, name = "المخزون (بضاعة)", type = AccType.ASSET, isSystem = true),
-                Account(code = AccCode.OPENING_EQ, name = "أرصدة أول المدة", type = AccType.EQUITY, isSystem = true),
-                Account(code = AccCode.RETAINED, name = "الأرباح المحتجزة", type = AccType.EQUITY, isSystem = true),
-                Account(code = AccCode.SALES, name = "إيرادات المبيعات", type = AccType.REVENUE, isSystem = true),
-                Account(code = AccCode.COMMISSION_REV, name = "إيرادات العمولة", type = AccType.REVENUE, isSystem = true),
-                Account(code = AccCode.PURCH_DISC, name = "حسميات وخصومات مشتريات", type = AccType.REVENUE, isSystem = true),
-                Account(code = AccCode.COGS, name = "تكلفة المبيعات", type = AccType.EXPENSE, isSystem = true),
-                Account(code = "5100", name = "أجور نقل", type = AccType.EXPENSE, isSystem = true),
-                Account(code = "5110", name = "أجور عمال", type = AccType.EXPENSE, isSystem = true),
-                Account(code = "5120", name = "رواتب", type = AccType.EXPENSE, isSystem = true),
-                Account(code = "5190", name = "مصروفات جانبية أخرى", type = AccType.EXPENSE, isSystem = true),
-                Account(code = "1100", name = "ذمم الزبائن", type = AccType.ASSET, isSystem = true),
-                Account(code = "2100", name = "ذمم الموردين", type = AccType.LIABILITY, isSystem = true)
-            )
-            accounts.forEach { accountDao.insert(it) }
+            defs.forEach { accountDao.insert(it) }
             warehouseDao.insert(Warehouse(name = "المستودع الرئيسي"))
+        } else {
+            // قواعد بيانات قديمة: أضف الحسابات النظامية الناقصة (مثل حساب الأجور المحمّلة) دون المساس بالباقي
+            defs.forEach { if (accountDao.getByCode(it.code) == null) accountDao.insert(it) }
         }
     }
 
@@ -197,9 +206,14 @@ class Repository(val db: AppDatabase) {
         name: String, warehouseId: Long, qty: Double, date: Long, refId: Long, note: String
     ): Double {
         if (qty <= 0) return 0.0
-        val item = itemDao.findByName(name.trim()) ?: return 0.0
+        val item = itemDao.findByName(name.trim())
+            ?: throw AccException("الصنف «${name.trim()}» غير موجود في المخزون. سجّل فاتورة شراء له أولاً")
         val stock = stockDao.get(item.id, warehouseId)
-        val newQty = round2((stock?.qty ?: 0.0) - qty)
+        val have = stock?.qty ?: 0.0
+        if (have + 0.0001 < qty) {
+            throw AccException("الكمية المتاحة من «${item.name}» في المستودع ${fmtQty(have)} كغ فقط، والمطلوب ${fmtQty(qty)} كغ")
+        }
+        val newQty = round2(have - qty)
         if (stock == null) stockDao.upsert(Stock(item.id, warehouseId, newQty))
         else stockDao.upsert(stock.copy(qty = newQty))
         stockMovementDao.insert(
@@ -241,11 +255,26 @@ class Repository(val db: AppDatabase) {
     }
 
     // ---------------- Invoices ----------------
-    suspend fun nextNumber(type: String, year: Int): String {
-        val prefix = (if (type == InvType.SALE) "ب" else "ش") + "-$year-"
-        val n = invoiceDao.countByPrefix(prefix) + 1
-        return prefix + n.toString().padStart(3, '0')
+    suspend fun nextNumber(type: String, year: Int, mode: String = InvMode.WHOLESALE): String {
+        val letter = when {
+            isConsignmentReceipt(type, mode) -> "أ"
+            type == InvType.SALE -> "ب"
+            else -> "ش"
+        }
+        val prefix = "$letter-$year-"
+        // أكبر رقم مستخدم + 1 (وليس العدد) حتى لا يتكرر رقم بعد حذف فاتورة
+        val maxUsed = invoiceDao.numbersByPrefix(prefix).maxOfOrNull { it.removePrefix(prefix).toIntOrNull() ?: 0 } ?: 0
+        return prefix + (maxUsed + 1).toString().padStart(3, '0')
     }
+
+    private suspend fun ledgerAccounts() = LedgerRules.Accounts(
+        cash = accId(AccCode.CASH),
+        inventory = accId(AccCode.INVENTORY),
+        sales = accId(AccCode.SALES),
+        cogs = accId(AccCode.COGS),
+        commissionRev = accId(AccCode.COMMISSION_REV),
+        feesRev = accId(AccCode.FEES_REV)
+    )
 
     /**
      * Saves an invoice, posts its accounting entry, updates stock and schedules payments.
@@ -256,35 +285,42 @@ class Repository(val db: AppDatabase) {
             db.withTransaction {
                 val items = rawItems.filter { it.name.trim().isNotEmpty() && it.weight > 0 }
                 if (items.isEmpty()) throw AccException("أضف صنفاً واحداً على الأقل مع الوزن")
+                val commissionSale = isCommissionSale(draft.type, draft.mode)
+                val receipt = isConsignmentReceipt(draft.type, draft.mode)
                 val warehouseId = if (draft.warehouseId > 0) draft.warehouseId else warehouseDao.getAll().first().id
                 val customer = draft.customerId?.let { customerDao.getById(it) }
                 val supplier = draft.supplierId?.let { supplierDao.getById(it) }
-                if (draft.type == InvType.SALE && draft.mode == InvMode.COMMISSION && supplier == null)
+                if (commissionSale && supplier == null)
                     throw AccException("فاتورة البيع بالعمولة تحتاج اختيار المورد (المزارع)")
-                if (draft.paymentMethod != PayMethod.CASH) {
+                if (receipt && supplier == null)
+                    throw AccException("استلام الأمانة يحتاج اختيار المورد (مالك البضاعة)")
+                if (!receipt && draft.paymentMethod != PayMethod.CASH) {
                     if (draft.type == InvType.SALE && customer == null)
                         throw AccException("البيع الآجل يحتاج اختيار الزبون")
                     if (draft.type == InvType.PURCHASE && supplier == null)
                         throw AccException("الشراء الآجل يحتاج اختيار المورد")
                 }
-                val withItems = items.mapIndexed { idx, it -> it.copy(seq = idx + 1, total = round2(it.weight * it.unitPrice)) }
-                val subtotal = round2(withItems.sumOf { it.total })
-                val commission = if (draft.mode == InvMode.COMMISSION) draft.commission.coerceIn(0.0, subtotal) else 0.0
-                val other = draft.otherDiscounts.coerceAtLeast(0.0)
-                val fees = draft.fees.coerceAtLeast(0.0)
-                val sellerDisc = draft.sellerDiscount.coerceAtLeast(0.0)
-                val net = round2(subtotal - commission - other - fees - sellerDisc)
-                if (net <= 0) throw AccException("صافي الفاتورة يجب أن يكون أكبر من صفر")
-                val paid = when (draft.paymentMethod) {
-                    PayMethod.CASH -> net
-                    else -> draft.paidAmount.coerceIn(0.0, net)
+                val withItems = items.mapIndexed { idx, row ->
+                    row.copy(seq = idx + 1, name = row.name.trim(), total = round2(row.weight * row.unitPrice))
+                }
+                val t = computeTotals(
+                    draft.type, draft.mode, withItems.map { it.total },
+                    draft.commission, draft.otherDiscounts, draft.fees, draft.sellerDiscount
+                )
+                if (!receipt && t.net <= 0) throw AccException("صافي الفاتورة يجب أن يكون أكبر من صفر")
+                if (commissionSale && t.payBase <= 0) throw AccException("قيمة الفاتورة بعد حسم البائع يجب أن تكون أكبر من صفر")
+                val paid = when {
+                    receipt -> 0.0
+                    draft.paymentMethod == PayMethod.CASH -> t.payBase
+                    else -> round2(draft.paidAmount).coerceIn(0.0, t.payBase)
                 }
                 val year = yearOf(draft.date)
-                val number = draft.number.ifBlank { nextNumber(draft.type, year) }
+                val number = draft.number.ifBlank { nextNumber(draft.type, year, draft.mode) }
                 val inv = draft.copy(
-                    id = 0, number = number, subtotal = subtotal, commission = commission,
-                    otherDiscounts = other, fees = fees, sellerDiscount = sellerDisc, net = net,
+                    id = 0, number = number, subtotal = t.subtotal, commission = t.commission,
+                    otherDiscounts = t.other, fees = t.fees, sellerDiscount = t.sellerDiscount, net = t.net,
                     paidAmount = paid, warehouseId = warehouseId,
+                    paymentMethod = if (receipt) PayMethod.CASH else draft.paymentMethod,
                     customerName = customer?.name ?: draft.customerName,
                     supplierName = supplier?.name ?: draft.supplierName,
                     farmerName = supplier?.name ?: draft.farmerName,
@@ -292,90 +328,79 @@ class Repository(val db: AppDatabase) {
                     createdAt = System.currentTimeMillis()
                 )
                 val invId = invoiceDao.insert(inv)
+                // مهم: القيود وحركات المخزون تُربط بالرقم الحقيقي للفاتورة حتى يعمل الحذف والعكس
+                val saved = inv.copy(id = invId)
                 invoiceDao.insertItems(withItems.map { it.copy(id = 0, invoiceId = invId) })
 
-                if (inv.type == InvType.SALE) postSaleEntry(inv, withItems, customer, supplier)
-                else postPurchaseEntry(inv, withItems, supplier)
+                when {
+                    receipt -> receiveConsignment(saved, withItems, supplier!!)
+                    saved.type == InvType.SALE -> postSaleEntry(saved, withItems, customer, supplier)
+                    else -> postPurchaseEntry(saved, withItems, supplier)
+                }
 
-                // Payments tracking
-                val remaining = round2(net - paid)
-                if (remaining > 0) {
-                    val toInsert = if (inv.paymentMethod == PayMethod.INSTALLMENT && installments.isNotEmpty()) {
-                        installments.filter { it.amount > 0 }.map {
-                            Payment(invoiceId = invId, dueDate = it.dueDate, amount = round2(it.amount), paid = false, note = it.note)
-                        }
-                    } else listOf(
-                        Payment(invoiceId = invId, dueDate = inv.date, amount = remaining, paid = false, note = "دين آجل")
-                    )
-                    if (toInsert.isNotEmpty()) paymentDao.insertAll(toInsert)
+                if (!receipt) {
+                    val remaining = round2(t.payBase - paid)
+                    if (remaining > 0) {
+                        val toInsert = if (saved.paymentMethod == PayMethod.INSTALLMENT && installments.isNotEmpty()) {
+                            installments.filter { it.amount > 0 }.map {
+                                Payment(invoiceId = invId, dueDate = it.dueDate, amount = round2(it.amount), paid = false, note = it.note)
+                            }
+                        } else listOf(
+                            Payment(invoiceId = invId, dueDate = saved.date, amount = remaining, paid = false, note = "دين آجل")
+                        )
+                        if (toInsert.isNotEmpty()) paymentDao.insertAll(toInsert)
+                    }
                 }
                 invId
             }
         }
 
     private suspend fun postSaleEntry(inv: Invoice, items: List<InvoiceItem>, customer: Customer?, supplier: Supplier?) {
-        val cash = accId(AccCode.CASH)
-        val invAcc = accId(AccCode.INVENTORY)
-        val paid = round2(inv.paidAmount)
-        val credit = round2(inv.net - paid)
-        val lines = mutableListOf<EntryLine>()
-        if (paid > 0) lines += dr(cash, paid)
-        if (credit > 0) {
-            val custAcc = customer?.accountId ?: throw AccException("اختر الزبون للبيع الآجل")
-            lines += dr(custAcc, credit)
-        }
-        var cogsValue = 0.0
-        for (it in items) {
-            cogsValue += stockOut(it.name, inv.warehouseId, it.weight, inv.date, inv.id, "فاتورة بيع ${inv.number}")
-        }
-        cogsValue = round2(cogsValue)
+        val acc = ledgerAccounts()
+        val lines: List<EntryLine>
         if (inv.mode == InvMode.COMMISSION) {
             val sup = supplier ?: throw AccException("اختر المورد (المزارع) لفاتورة العمولة")
-            val comm = inv.commission.coerceIn(0.0, inv.net)
-            val farmerShare = round2(inv.net - comm)
-            lines += cr(sup.accountId, farmerShare, "مستحق للمزارع")
-            if (comm > 0) lines += cr(accId(AccCode.COMMISSION_REV), comm, "عمولة البيع")
-            // relieve consignment inventory held for this supplier if he has a credit balance
-            val supplierCredit = -entryDao.accountBalance(sup.accountId)
-            if (cogsValue > 0 && supplierCredit >= cogsValue) {
-                lines += dr(sup.accountId, cogsValue, "تسوية بضاعة أمانة مباعة")
-                lines += cr(invAcc, cogsValue)
-            }
+            // البضاعة ملك المزارع: تُخصم من دفعة الأمانة الخاصة به لا من مخزون المركز
+            allocateConsignment(inv, items, sup)
+            lines = LedgerRules.commissionSale(inv, acc, customer?.accountId, sup.accountId)
         } else {
-            lines += cr(accId(AccCode.SALES), inv.net, "مبيعات")
-            if (cogsValue > 0) {
-                lines += dr(accId(AccCode.COGS), cogsValue, "تكلفة المبيعات")
-                lines += cr(invAcc, cogsValue)
+            var cogsValue = 0.0
+            for (row in items) {
+                cogsValue += stockOut(row.name, inv.warehouseId, row.weight, inv.date, inv.id, "فاتورة بيع ${inv.number}")
             }
+            lines = LedgerRules.ordinarySale(inv, acc, customer?.accountId, round2(cogsValue))
         }
         postEntry(inv.date, "فاتورة بيع ${inv.number} - ${inv.customerName}", RefType.INVOICE, inv.id, lines)
     }
 
     private suspend fun postPurchaseEntry(inv: Invoice, items: List<InvoiceItem>, supplier: Supplier?) {
-        val cash = accId(AccCode.CASH)
-        val invAcc = accId(AccCode.INVENTORY)
-        val discAcc = accId(AccCode.PURCH_DISC)
-        val paid = round2(inv.paidAmount)
-        val credit = round2(inv.net - paid)
-        val discount = round2(inv.subtotal - inv.net)
-        val lines = mutableListOf<EntryLine>()
-        lines += dr(invAcc, inv.subtotal, "مشتريات")
-        if (paid > 0) lines += cr(cash, paid)
-        if (credit > 0) {
-            val supAcc = supplier?.accountId ?: throw AccException("اختر المورد للشراء الآجل")
-            lines += cr(supAcc, credit, "مستحق للمورد")
-        }
-        if (discount > 0) lines += cr(discAcc, discount, "حسميات مشتريات")
-        if (discount < 0) lines += dr(discAcc, -discount, "حسميات مشتريات")
+        val acc = ledgerAccounts()
+        val lines = LedgerRules.purchase(inv, acc, supplier?.accountId)
         postEntry(inv.date, "فاتورة شراء ${inv.number} - ${inv.supplierName}", RefType.INVOICE, inv.id, lines)
-        for (it in items) {
-            stockIn(it.name, inv.warehouseId, it.weight, it.total, inv.date, inv.id, "فاتورة شراء ${inv.number}")
+        // تكلفة المخزون بصافي ما ندفعه بعد الحسميات
+        val ratio = if (inv.subtotal > 0) inv.net / inv.subtotal else 1.0
+        for (row in items) {
+            stockIn(row.name, inv.warehouseId, row.weight, round2(row.total * ratio), inv.date, inv.id, "فاتورة شراء ${inv.number}")
         }
     }
 
     suspend fun deleteInvoice(id: Long) = mutex.withLock {
         db.withTransaction {
             val inv = invoiceDao.getById(id) ?: return@withTransaction
+            if (isConsignmentReceipt(inv.type, inv.mode)) {
+                val lot = consDao.lotByReceipt(id)
+                if (lot != null) {
+                    if (consDao.eventCount(lot.id) > 0)
+                        throw AccException("لا يمكن حذف إيصال أمانة عليه مبيعات أو مرتجعات أو تالف. احذف تلك الحركات أولاً")
+                    consDao.deleteLines(lot.id)
+                    consDao.deleteLot(lot.id)
+                }
+            }
+            if (isCommissionSale(inv.type, inv.mode)) {
+                if (consDao.settledSaleEvents(id) > 0)
+                    throw AccException("هذه الفاتورة ضمن دفعة أمانة مصفّاة. أعد فتح الدفعة أولاً ثم احذفها")
+                consDao.deleteSaleEvents(id)
+            }
             val movs = stockMovementDao.getByRef(RefType.INVOICE, id)
             for (m in movs) {
                 val stock = stockDao.get(m.itemId, m.warehouseId)
@@ -396,6 +421,159 @@ class Repository(val db: AppDatabase) {
             paymentDao.deleteByInvoice(id)
             invoiceDao.deleteItems(id)
             invoiceDao.delete(id)
+        }
+    }
+
+    // ---------------- Consignment (الأمانات) ----------------
+    // الأمانة = بضاعة المزارع عندنا. لا قيد محاسبي عند الاستلام ولا التزام مالي ولا مخزون للمركز.
+    // المبيع يُسجَّل بفاتورة عمولة، والمرتجع والتالف يُخرجان من الدفعة قبل التصفية والفاتورة النهائية.
+    private fun mergeByName(items: List<InvoiceItem>): Map<String, Double> =
+        items.groupBy { it.name.trim() }.mapValues { e -> round2(e.value.sumOf { it.weight }) }
+
+    private suspend fun receiveConsignment(inv: Invoice, items: List<InvoiceItem>, supplier: Supplier) {
+        val lotId = consDao.insertLot(
+            ConsignmentLot(
+                supplierId = supplier.id, supplierName = supplier.name, receiptInvoiceId = inv.id,
+                warehouseId = inv.warehouseId, date = inv.date, note = inv.notes
+            )
+        )
+        consDao.insertLines(mergeByName(items).map { (name, qty) ->
+            ConsignmentLine(lotId = lotId, itemName = name, receivedQty = qty)
+        })
+    }
+
+    private suspend fun allocateConsignment(inv: Invoice, items: List<InvoiceItem>, supplier: Supplier) {
+        for ((name, qty) in mergeByName(items)) {
+            var left = qty
+            for (line in consDao.openLines(supplier.id, name)) {
+                if (left <= 0) break
+                val rem = line.remaining()
+                if (rem <= 0) continue
+                val take = minOf(rem, left)
+                consDao.insertEvent(
+                    ConsignmentEvent(
+                        lotId = line.lotId, lineId = line.lineId, type = ConsEvent.SALE, qty = take,
+                        date = inv.date, invoiceId = inv.id, note = "فاتورة ${inv.number}"
+                    )
+                )
+                left = round2(left - take)
+            }
+            if (left > 0) {
+                throw AccException(
+                    "المتاح من «$name» لدى المورد ${supplier.name} أقل من المطلوب بمقدار ${fmtQty(left)} كغ. " +
+                        "سجّل استلام أمانة لهذه الكمية أولاً (من فاتورة شراء ← استلام أمانة) أو عدّل الكمية"
+                )
+            }
+        }
+    }
+
+    /** تسجيل مرتجع (يعود للمالك) أو تالف (فاسد) يُخرج الكمية من الدفعة. */
+    suspend fun recordConsignmentLoss(lineId: Long, type: String, qty: Double, note: String, date: Long): String? =
+        mutex.withLock {
+            db.withTransaction {
+                if (type != ConsEvent.RETURN && type != ConsEvent.SPOIL) return@withTransaction "نوع الحركة غير صالح"
+                if (qty <= 0) return@withTransaction "أدخل كمية صحيحة"
+                val line = consDao.lineSummary(lineId) ?: return@withTransaction "البند غير موجود"
+                val lot = consDao.lot(line.lotId) ?: return@withTransaction "الدفعة غير موجودة"
+                if (lot.status != LotStatus.OPEN) return@withTransaction "الدفعة مصفّاة، أعد فتحها أولاً"
+                if (qty > line.remaining() + 0.0001) {
+                    return@withTransaction "الكمية أكبر من المتبقي في الدفعة (${fmtQty(line.remaining())} كغ)"
+                }
+                consDao.insertEvent(
+                    ConsignmentEvent(
+                        lotId = lot.id, lineId = lineId, type = type, qty = round2(qty), date = date, note = note.trim()
+                    )
+                )
+                null
+            }
+        }
+
+    suspend fun deleteConsignmentLoss(eventId: Long): String? = mutex.withLock {
+        db.withTransaction {
+            val e = consDao.event(eventId) ?: return@withTransaction null
+            if (e.type == ConsEvent.SALE) return@withTransaction "المبيع يُحذف بحذف فاتورته"
+            val lot = consDao.lot(e.lotId) ?: return@withTransaction null
+            if (lot.status != LotStatus.OPEN) return@withTransaction "الدفعة مصفّاة، أعد فتحها أولاً"
+            consDao.deleteEvent(eventId)
+            null
+        }
+    }
+
+    private val autoReturnNote = "متبقٍ عند التصفية (مرتجع للمالك)"
+
+    /** تصفية الدفعة: ما تبقّى يُعتبر مرتجعاً للمالك، وتُقفل الدفعة وتصدر الفاتورة النهائية. */
+    suspend fun settleLot(lotId: Long, date: Long = System.currentTimeMillis()): String? = mutex.withLock {
+        db.withTransaction {
+            val lot = consDao.lot(lotId) ?: return@withTransaction "الدفعة غير موجودة"
+            if (lot.status == LotStatus.SETTLED) return@withTransaction "الدفعة مصفّاة مسبقاً"
+            for (l in consDao.lineSummaries(lotId)) {
+                val rem = l.remaining()
+                if (rem > 0) {
+                    consDao.insertEvent(
+                        ConsignmentEvent(
+                            lotId = lotId, lineId = l.lineId, type = ConsEvent.RETURN, qty = rem, date = date, note = autoReturnNote
+                        )
+                    )
+                }
+            }
+            consDao.updateLot(lot.copy(status = LotStatus.SETTLED, settledAt = date))
+            null
+        }
+    }
+
+    suspend fun reopenLot(lotId: Long): String? = mutex.withLock {
+        db.withTransaction {
+            val lot = consDao.lot(lotId) ?: return@withTransaction "الدفعة غير موجودة"
+            if (lot.status != LotStatus.SETTLED) return@withTransaction null
+            consDao.deleteAutoReturns(lotId, autoReturnNote)
+            consDao.updateLot(lot.copy(status = LotStatus.OPEN, settledAt = 0))
+            null
+        }
+    }
+
+    /** كشف حساب الدفعة: قيمة المبيع ناقص العمولة والأجور وحسم البائع = صافي المزارع. */
+    suspend fun settlement(lotId: Long): Settlement? {
+        val lot = consDao.lot(lotId) ?: return null
+        val lines = consDao.lineSummaries(lotId)
+        val nameOf = lines.associate { it.lineId to it.itemName }
+        var gross = 0.0
+        var comm = 0.0
+        var fees = 0.0
+        var sd = 0.0
+        val sales = consDao.events(lotId).filter { it.type == ConsEvent.SALE && it.invoiceId > 0 }
+        for ((invId, evs) in sales.groupBy { it.invoiceId }) {
+            val inv = invoiceDao.getById(invId) ?: continue
+            val rows = invoiceDao.items(invId)
+            var lotValue = 0.0
+            for (e in evs) {
+                val name = nameOf[e.lineId] ?: continue
+                val same = rows.filter { it.name.trim() == name }
+                val w = same.sumOf { it.weight }
+                val avg = if (w > 0) same.sumOf { it.total } / w else 0.0
+                lotValue += e.qty * avg
+            }
+            val share = if (inv.subtotal > 0) lotValue / inv.subtotal else 0.0
+            gross += lotValue
+            comm += inv.commission * share
+            fees += (inv.fees + inv.otherDiscounts) * share
+            sd += inv.sellerDiscount * share
+        }
+        val supplier = supplierDao.getById(lot.supplierId)
+        val balance = if (supplier != null) -entryDao.accountBalance(supplier.accountId) else 0.0
+        return Settlement(
+            lot = lot, lines = lines, gross = round2(gross), commission = round2(comm), fees = round2(fees),
+            sellerDiscount = round2(sd), net = round2(gross - comm - fees - sd), supplierBalance = round2(balance)
+        )
+    }
+
+    /** دفعة نقدية للمورد/المزارع من الصندوق (تخفض ما علينا له). */
+    suspend fun paySupplier(supplierId: Long, amount: Double, date: Long, note: String): String? = mutex.withLock {
+        db.withTransaction {
+            if (amount <= 0) return@withTransaction "أدخل مبلغاً صحيحاً"
+            val sup = supplierDao.getById(supplierId) ?: return@withTransaction "المورد غير موجود"
+            val desc = "دفعة للمورد ${sup.name}" + if (note.isNotBlank()) " - ${note.trim()}" else ""
+            postEntry(date, desc, RefType.MANUAL, 0, listOf(dr(sup.accountId, amount, desc), cr(accId(AccCode.CASH), amount, desc)))
+            null
         }
     }
 
@@ -606,7 +784,7 @@ class Repository(val db: AppDatabase) {
     suspend fun balanceSheet(to: Long): List<Pair<Account, Double>> {
         val accounts = accountDao.getAll().associateBy { it.id }
         val out = mutableListOf<Pair<Account, Double>>()
-        for (b in entryDao.balancesBetween(0, to)) {
+        for (b in entryDao.balancesUpTo(to)) {
             val acc = accounts[b.accountId] ?: continue
             if (acc.type == AccType.REVENUE || acc.type == AccType.EXPENSE) continue
             val net = round2(b.debit - b.credit)
