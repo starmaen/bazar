@@ -1,0 +1,453 @@
+package com.bazar.app.ui
+
+import android.widget.Toast
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.navigation.NavHostController
+import com.bazar.app.data.Customer
+import com.bazar.app.data.InvMode
+import com.bazar.app.data.InvType
+import com.bazar.app.data.Invoice
+import com.bazar.app.data.InvoiceItem
+import com.bazar.app.data.PayMethod
+import com.bazar.app.data.Payment
+import com.bazar.app.data.Supplier
+import com.bazar.app.util.AccException
+import com.bazar.app.util.fmtDate
+import com.bazar.app.util.fmtMoney
+import com.bazar.app.util.fmtQty
+import com.bazar.app.util.modeLabel
+import com.bazar.app.util.parseNum
+import com.bazar.app.util.round2
+import com.bazar.app.util.typeLabel
+import kotlinx.coroutines.launch
+import java.util.Calendar
+
+data class ItemDraft(
+    val key: Long,
+    val name: String = "",
+    val weight: String = "",
+    val price: String = ""
+)
+
+private fun addMonths(millis: Long, months: Int): Long {
+    val cal = Calendar.getInstance()
+    cal.timeInMillis = millis
+    cal.add(Calendar.MONTH, months)
+    return cal.timeInMillis
+}
+
+fun buildSchedule(remaining: Double, count: Int, firstDue: Long): List<Payment> {
+    if (count <= 0 || remaining <= 0) return emptyList()
+    val each = round2(remaining / count)
+    val list = mutableListOf<Payment>()
+    var acc = 0.0
+    for (i in 0 until count) {
+        val amt = if (i == count - 1) round2(remaining - acc) else each
+        acc = round2(acc + amt)
+        list += Payment(
+            invoiceId = 0, dueDate = addMonths(firstDue, i), amount = amt, paid = false,
+            note = "القسط ${i + 1}"
+        )
+    }
+    return list
+}
+
+@Composable
+fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long) {
+    val repo = rememberRepo()
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val settings by remember { repo.db.settingsDao().observe() }.collectAsState(initial = null)
+    val customers by remember { repo.db.customerDao().observeAll() }.collectAsState(initial = emptyList())
+    val suppliers by remember { repo.db.supplierDao().observeAll() }.collectAsState(initial = emptyList())
+    val warehouses by remember { repo.db.warehouseDao().observeAll() }.collectAsState(initial = emptyList())
+    val cur = settings?.currency ?: ""
+
+    var date by remember { mutableStateOf(System.currentTimeMillis()) }
+    var mode by remember { mutableStateOf(InvMode.WHOLESALE) }
+    var warehouseId by remember { mutableStateOf(0L) }
+    var customerId by remember { mutableStateOf<Long?>(null) }
+    var supplierId by remember { mutableStateOf<Long?>(null) }
+    var commissionRate by remember { mutableStateOf("") }
+    var commissionAmount by remember { mutableStateOf("") }
+    var commissionManual by remember { mutableStateOf(false) }
+    var otherDiscounts by remember { mutableStateOf("") }
+    var fees by remember { mutableStateOf("") }
+    var sellerDiscount by remember { mutableStateOf("") }
+    var paymentMethod by remember { mutableStateOf(PayMethod.CASH) }
+    var paidNow by remember { mutableStateOf("") }
+    var instCount by remember { mutableStateOf("3") }
+    var instFirstDate by remember { mutableStateOf(addMonths(System.currentTimeMillis(), 1)) }
+    var notes by remember { mutableStateOf("") }
+    val items = remember { mutableStateListOf(ItemDraft(1)) }
+    var nextKey by remember { mutableStateOf(2L) }
+    var saving by remember { mutableStateOf(false) }
+    var copyLabel by remember { mutableStateOf("") }
+
+    LaunchedEffect(warehouses, copyFrom) {
+        if (warehouseId == 0L && copyFrom == 0L) warehouseId = warehouses.firstOrNull()?.id ?: 0L
+    }
+
+    LaunchedEffect(settings) {
+        val s = settings
+        if (s != null && commissionRate.isBlank()) commissionRate = fmtQty(s.defaultCommissionRate)
+    }
+
+    // Load a copy of an existing invoice
+    LaunchedEffect(copyFrom) {
+        if (copyFrom > 0) {
+            val inv = repo.db.invoiceDao().getById(copyFrom)
+            if (inv != null) {
+                val its = repo.db.invoiceDao().items(copyFrom)
+                mode = inv.mode
+                customerId = inv.customerId
+                supplierId = inv.supplierId
+                commissionRate = fmtQty(inv.commissionRate)
+                if (inv.mode == InvMode.COMMISSION) {
+                    commissionAmount = round2(inv.commission).toString()
+                    commissionManual = true
+                }
+                otherDiscounts = if (inv.otherDiscounts > 0) round2(inv.otherDiscounts).toString() else ""
+                fees = if (inv.fees > 0) round2(inv.fees).toString() else ""
+                sellerDiscount = if (inv.sellerDiscount > 0) round2(inv.sellerDiscount).toString() else ""
+                notes = inv.notes
+                warehouseId = inv.warehouseId
+                items.clear()
+                var k = 1L
+                its.forEach { it2 ->
+                    items += ItemDraft(k++, it2.name, fmtQty(it2.weight), round2(it2.unitPrice).toString())
+                }
+                if (items.isEmpty()) items += ItemDraft(k++)
+                nextKey = k
+                copyLabel = "نسخة من الفاتورة ${inv.number} - التاريخ الجديد ${fmtDate(System.currentTimeMillis())}"
+            }
+        }
+    }
+
+    val itemTotals = items.map { round2(parseNum(it.weight) * parseNum(it.price)) }
+    val subtotal = round2(itemTotals.sum())
+    val autoCommission = round2(subtotal * parseNum(commissionRate) / 100.0)
+    val commission = if (mode == InvMode.COMMISSION) {
+        round2(parseNum(commissionAmount).let { if (commissionManual) it else autoCommission })
+    } else 0.0
+    val other = parseNum(otherDiscounts)
+    val feesVal = parseNum(fees)
+    val sellerDisc = parseNum(sellerDiscount)
+    val net = round2(subtotal - commission - other - feesVal - sellerDisc)
+    val paid = if (paymentMethod == PayMethod.CASH) net.coerceAtLeast(0.0) else parseNum(paidNow).coerceIn(0.0, net.coerceAtLeast(0.0))
+    val remaining = round2(net - paid)
+    val instN = parseNum(instCount).toInt().coerceIn(1, 60)
+    val schedule = if (paymentMethod == PayMethod.INSTALLMENT && remaining > 0) buildSchedule(remaining, instN, instFirstDate) else emptyList()
+
+    fun onModeChange(newMode: String) {
+        mode = newMode
+        if (newMode == InvMode.COMMISSION) {
+            if (commissionRate.isBlank()) commissionRate = fmtQty(settings?.defaultCommissionRate ?: 0.0)
+            commissionManual = false
+        } else {
+            commissionManual = false
+        }
+    }
+
+    val selectedCustomer = customers.firstOrNull { it.id == customerId }
+    val selectedSupplier = suppliers.firstOrNull { it.id == supplierId }
+    val selectedWarehouse = warehouses.firstOrNull { it.id == warehouseId } ?: warehouses.firstOrNull()
+
+    ScreenScaffold(
+        title = "فاتورة ${typeLabel(type)}" + if (mode == InvMode.WHOLESALE || mode == InvMode.RETAIL || mode == InvMode.COMMISSION || mode == InvMode.CONSIGNMENT) " - ${modeLabel(mode)}" else "",
+        onBack = { nav.popBackStack() }
+    ) {
+        if (copyLabel.isNotBlank()) {
+            Text(copyLabel, color = GoldAccent, style = MaterialTheme.typography.labelMedium)
+        }
+
+        SectionCard(title = "نوع الفاتورة") {
+            ChipRow(
+                options = listOf(
+                    InvMode.WHOLESALE to "جملة",
+                    InvMode.RETAIL to "مفرق",
+                    InvMode.COMMISSION to "عمولة",
+                    InvMode.CONSIGNMENT to "أمانة"
+                ),
+                selected = mode,
+                onSelect = { onModeChange(it) }
+            )
+            DateField("التاريخ", date, { date = it })
+            DropdownField(
+                label = "المستودع",
+                selected = selectedWarehouse,
+                options = warehouses,
+                labelOf = { it.name },
+                onSelect = { warehouseId = it.id }
+            )
+        }
+
+        SectionCard(title = "الطرفان") {
+            if (type == InvType.SALE) {
+                DropdownField(
+                    label = if (mode == InvMode.COMMISSION) "التاجر (المشتري)" else "الزبون",
+                    selected = selectedCustomer,
+                    options = listOf<Customer?>(null) + customers,
+                    labelOf = { it?.name ?: "زبون نقدي (بدون حساب)" },
+                    onSelect = { customerId = it?.id }
+                )
+                if (mode == InvMode.COMMISSION) {
+                    DropdownField(
+                        label = "المورد (المزارع) *",
+                        selected = selectedSupplier,
+                        options = listOf<Supplier?>(null) + suppliers,
+                        labelOf = { it?.name ?: "اختر المزارع / المورد" },
+                        onSelect = { supplierId = it?.id }
+                    )
+                }
+            } else {
+                DropdownField(
+                    label = if (mode == InvMode.CONSIGNMENT) "مالك البضاعة (المورد)" else "المورد",
+                    selected = selectedSupplier,
+                    options = listOf<Supplier?>(null) + suppliers,
+                    labelOf = { it?.name ?: "بدون مورد (شراء نقدي)" },
+                    onSelect = { supplierId = it?.id }
+                )
+            }
+            if (mode == InvMode.COMMISSION) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    AppTextField(
+                        commissionRate, { v ->
+                            commissionRate = v
+                            commissionManual = false
+                        }, "نسبة العمولة %", numeric = true, modifier = Modifier.weight(1f)
+                    )
+                    AppTextField(
+                        commissionAmount, { v ->
+                            commissionAmount = v
+                            commissionManual = true
+                        }, "قيمة العمولة", numeric = true, modifier = Modifier.weight(1f)
+                    )
+                }
+                if (!commissionManual) {
+                    Text(
+                        "العمولة المحسوبة تلقائياً: ${fmtMoney(autoCommission)} $cur (يمكن تعديلها يدوياً)",
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline
+                    )
+                }
+                OutlinedButton(onClick = {
+                    commissionManual = false
+                }, modifier = Modifier.fillMaxWidth()) { Text("إعادة حساب العمولة من النسبة") }
+            }
+            if (mode == InvMode.CONSIGNMENT && type == InvType.PURCHASE) {
+                Text(
+                    "بضاعة أمانة: تُسجل في المخزون وتحت حساب المورد كالتزام، ويُسدد للمالك عند البيع.",
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        SectionCard(title = "أصناف الفاتورة") {
+            items.forEachIndexed { idx, draft ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${idx + 1}",
+                            fontWeight = FontWeight.Bold,
+                            color = GreenPrimary,
+                            modifier = Modifier.width(24.dp)
+                        )
+                        AppTextField(
+                            draft.name,
+                            { v -> items[idx] = draft.copy(name = v) },
+                            "اسم الصنف",
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = {
+                            if (items.size > 1) items.removeAt(idx) else items[0] = ItemDraft(items[0].key)
+                        }) {
+                            Icon(Icons.Filled.Delete, contentDescription = "حذف الصنف", tint = RedAccent)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        AppTextField(
+                            draft.weight,
+                            { v -> items[idx] = draft.copy(weight = v) },
+                            "الوزن (كغ)",
+                            numeric = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        AppTextField(
+                            draft.price,
+                            { v -> items[idx] = draft.copy(price = v) },
+                            "سعر الوحدة",
+                            numeric = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("", modifier = Modifier.weight(1f))
+                        Text(
+                            "الإجمالي: ${fmtMoney(itemTotals[idx])} $cur",
+                            fontWeight = FontWeight.SemiBold,
+                            color = GreenPrimary
+                        )
+                    }
+                }
+                if (idx < items.size - 1) {
+                    androidx.compose.material3.HorizontalDivider(color = GreenPale)
+                }
+            }
+            OutlinedButton(
+                onClick = {
+                    items += ItemDraft(nextKey)
+                    nextKey++
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("+ إضافة صنف") }
+        }
+
+        SectionCard(title = "الحسميات والصافي") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                AppTextField(
+                    otherDiscounts, { otherDiscounts = it }, "حسميات متفرقة", numeric = true,
+                    modifier = Modifier.weight(1f)
+                )
+                AppTextField(
+                    fees, { fees = it }, "أجور", numeric = true, modifier = Modifier.weight(1f)
+                )
+            }
+            AppTextField(
+                sellerDiscount, { sellerDiscount = it }, "حسم بائع", numeric = true
+            )
+            androidx.compose.material3.HorizontalDivider(color = GreenPale)
+            KvRow("المجموع", "${fmtMoney(subtotal)} $cur")
+            if (mode == InvMode.COMMISSION) KvRow("العمولة", "- ${fmtMoney(commission)} $cur")
+            if (other != 0.0) KvRow("حسميات متفرقة", "- ${fmtMoney(other)} $cur")
+            if (feesVal != 0.0) KvRow("أجور", "- ${fmtMoney(feesVal)} $cur")
+            if (sellerDisc != 0.0) KvRow("حسم بائع", "- ${fmtMoney(sellerDisc)} $cur")
+            KvRow("الصافي", "${fmtMoney(net)} $cur", bold = true, valueColor = GreenPrimary)
+        }
+
+        SectionCard(title = "طريقة الدفع") {
+            ChipRow(
+                options = listOf(
+                    PayMethod.CASH to "نقدي",
+                    PayMethod.CREDIT to "دين (آجل)",
+                    PayMethod.INSTALLMENT to "تقسيط دفعات"
+                ),
+                selected = paymentMethod,
+                onSelect = {
+                    paymentMethod = it
+                    if (it == PayMethod.CASH) paidNow = ""
+                }
+            )
+            if (paymentMethod != PayMethod.CASH) {
+                AppTextField(paidNow, { paidNow = it }, "مدفوع الآن (اختياري)", numeric = true)
+                if (paymentMethod == PayMethod.INSTALLMENT) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        AppTextField(
+                            instCount, { instCount = it }, "عدد الدفعات", numeric = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        DateField(
+                            "أول استحقاق", instFirstDate, { instFirstDate = it },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (schedule.isNotEmpty()) {
+                        Text("جدول الدفعات:", style = MaterialTheme.typography.labelLarge, color = GreenPrimary)
+                        schedule.forEachIndexed { i, p ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("القسط ${i + 1} - ${fmtDate(p.dueDate)}", style = MaterialTheme.typography.bodySmall)
+                                Text("${fmtMoney(p.amount)} $cur", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+            KvRow("المدفوع", "${fmtMoney(paid)} $cur")
+            KvRow(
+                "المتبقي",
+                "${fmtMoney(remaining)} $cur",
+                bold = true,
+                valueColor = if (remaining > 0) RedAccent else GreenPrimary
+            )
+        }
+
+        SectionCard(title = "ملاحظات") {
+            AppTextField(notes, { notes = it }, "ملاحظات على الفاتورة", singleLine = false)
+        }
+
+        Button(
+            enabled = !saving,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                if (saving) return@Button
+                if (selectedWarehouse == null) {
+                    Toast.makeText(ctx, "اختر المستودع", Toast.LENGTH_SHORT).show()
+                    return@Button
+                }
+                saving = true
+                scope.launch {
+                    try {
+                        val draft = Invoice(
+                            type = type,
+                            mode = mode,
+                            date = date,
+                            customerId = customerId,
+                            supplierId = supplierId,
+                            commissionRate = parseNum(commissionRate),
+                            commission = commission,
+                            otherDiscounts = other,
+                            fees = feesVal,
+                            sellerDiscount = sellerDisc,
+                            net = net,
+                            paidAmount = paid,
+                            paymentMethod = paymentMethod,
+                            warehouseId = selectedWarehouse.id,
+                            notes = notes.trim(),
+                            farmerName = selectedSupplier?.name ?: "",
+                            merchantName = selectedCustomer?.name ?: ""
+                        )
+                        val its = items.filter { it.name.isNotBlank() && parseNum(it.weight) > 0 }.mapIndexed { i, d ->
+                            InvoiceItem(
+                                seq = i + 1, name = d.name.trim(), weight = round2(parseNum(d.weight)),
+                                unitPrice = round2(parseNum(d.price)), total = round2(parseNum(d.weight) * parseNum(d.price))
+                            )
+                        }
+                        repo.saveInvoice(draft, its, schedule)
+                        Toast.makeText(ctx, "تم حفظ الفاتورة وترحيل قيودها", Toast.LENGTH_SHORT).show()
+                        nav.navigate("invoices/$type") { popUpTo("home") }
+                    } catch (e: AccException) {
+                        Toast.makeText(ctx, e.message, Toast.LENGTH_LONG).show()
+                    } catch (e: Exception) {
+                        Toast.makeText(ctx, "خطأ: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                    saving = false
+                }
+            }
+        ) { Text(if (saving) "جارٍ الحفظ..." else "حفظ الفاتورة وترحيل القيد") }
+    }
+}
