@@ -38,6 +38,9 @@ import com.bazar.app.data.PayMethod
 import com.bazar.app.data.Payment
 import com.bazar.app.data.Supplier
 import com.bazar.app.util.AccException
+import com.bazar.app.util.computeTotals
+import com.bazar.app.util.isCommissionSale
+import com.bazar.app.util.isConsignmentReceipt
 import com.bazar.app.util.fmtDate
 import com.bazar.app.util.fmtMoney
 import com.bazar.app.util.fmtQty
@@ -78,8 +81,15 @@ fun buildSchedule(remaining: Double, count: Int, firstDue: Long): List<Payment> 
     return list
 }
 
+/** الأنماط المسموحة لكل نوع: بيع (جملة/مفرق/عمولة) وشراء (عادي/استلام أمانة). */
+private fun normalizeMode(type: String, mode: String): String = when {
+    type == InvType.SALE && (mode == InvMode.WHOLESALE || mode == InvMode.RETAIL || mode == InvMode.COMMISSION) -> mode
+    type == InvType.PURCHASE && mode == InvMode.CONSIGNMENT -> mode
+    else -> InvMode.WHOLESALE
+}
+
 @Composable
-fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long) {
+fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long, initialMode: String = "") {
     val repo = rememberRepo()
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -90,7 +100,7 @@ fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long) {
     val cur = settings?.currency ?: ""
 
     var date by remember { mutableStateOf(System.currentTimeMillis()) }
-    var mode by remember { mutableStateOf(InvMode.WHOLESALE) }
+    var mode by remember { mutableStateOf(normalizeMode(type, initialMode)) }
     var warehouseId by remember { mutableStateOf(0L) }
     var customerId by remember { mutableStateOf<Long?>(null) }
     var supplierId by remember { mutableStateOf<Long?>(null) }
@@ -125,11 +135,11 @@ fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long) {
             val inv = repo.db.invoiceDao().getById(copyFrom)
             if (inv != null) {
                 val its = repo.db.invoiceDao().items(copyFrom)
-                mode = inv.mode
+                mode = normalizeMode(type, inv.mode)
                 customerId = inv.customerId
                 supplierId = inv.supplierId
                 commissionRate = fmtQty(inv.commissionRate)
-                if (inv.mode == InvMode.COMMISSION) {
+                if (isCommissionSale(type, inv.mode)) {
                     commissionAmount = round2(inv.commission).toString()
                     commissionManual = true
                 }
@@ -151,17 +161,23 @@ fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long) {
     }
 
     val itemTotals = items.map { round2(parseNum(it.weight) * parseNum(it.price)) }
-    val subtotal = round2(itemTotals.sum())
-    val autoCommission = round2(subtotal * parseNum(commissionRate) / 100.0)
-    val commission = if (mode == InvMode.COMMISSION) {
-        round2(parseNum(commissionAmount).let { if (commissionManual) it else autoCommission })
-    } else 0.0
-    val other = parseNum(otherDiscounts)
-    val feesVal = parseNum(fees)
-    val sellerDisc = parseNum(sellerDiscount)
-    val net = round2(subtotal - commission - other - feesVal - sellerDisc)
-    val paid = if (paymentMethod == PayMethod.CASH) net.coerceAtLeast(0.0) else parseNum(paidNow).coerceIn(0.0, net.coerceAtLeast(0.0))
-    val remaining = round2(net - paid)
+    val isCommission = isCommissionSale(type, mode)
+    val isReceipt = isConsignmentReceipt(type, mode)
+    val autoCommission = round2(round2(itemTotals.sum()) * parseNum(commissionRate) / 100.0)
+    val commissionInput = if (commissionManual) parseNum(commissionAmount) else autoCommission
+    val totals = computeTotals(
+        type, mode, itemTotals, commissionInput,
+        parseNum(otherDiscounts), parseNum(fees), parseNum(sellerDiscount)
+    )
+    val subtotal = totals.subtotal
+    val commission = totals.commission
+    val other = totals.other
+    val feesVal = totals.fees
+    val sellerDisc = totals.sellerDiscount
+    val net = totals.net
+    val payBase = totals.payBase
+    val paid = if (paymentMethod == PayMethod.CASH) payBase.coerceAtLeast(0.0) else parseNum(paidNow).coerceIn(0.0, payBase.coerceAtLeast(0.0))
+    val remaining = round2(payBase - paid)
     val instN = parseNum(instCount).toInt().coerceIn(1, 60)
     val schedule = if (paymentMethod == PayMethod.INSTALLMENT && remaining > 0) buildSchedule(remaining, instN, instFirstDate) else emptyList()
 
@@ -180,7 +196,7 @@ fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long) {
     val selectedWarehouse = warehouses.firstOrNull { it.id == warehouseId } ?: warehouses.firstOrNull()
 
     ScreenScaffold(
-        title = "فاتورة ${typeLabel(type)}" + if (mode == InvMode.WHOLESALE || mode == InvMode.RETAIL || mode == InvMode.COMMISSION || mode == InvMode.CONSIGNMENT) " - ${modeLabel(mode)}" else "",
+        title = if (isReceipt) "استلام أمانة" else "فاتورة ${typeLabel(type)} - ${modeLabel(mode)}",
         onBack = { nav.popBackStack() }
     ) {
         if (copyLabel.isNotBlank()) {
@@ -189,11 +205,13 @@ fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long) {
 
         SectionCard(title = "نوع الفاتورة") {
             ChipRow(
-                options = listOf(
+                options = if (type == InvType.SALE) listOf(
                     InvMode.WHOLESALE to "جملة",
                     InvMode.RETAIL to "مفرق",
-                    InvMode.COMMISSION to "عمولة",
-                    InvMode.CONSIGNMENT to "أمانة"
+                    InvMode.COMMISSION to "عمولة"
+                ) else listOf(
+                    InvMode.WHOLESALE to "شراء عادي",
+                    InvMode.CONSIGNMENT to "استلام أمانة"
                 ),
                 selected = mode,
                 onSelect = { onModeChange(it) }
@@ -211,13 +229,13 @@ fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long) {
         SectionCard(title = "الطرفان") {
             if (type == InvType.SALE) {
                 DropdownField(
-                    label = if (mode == InvMode.COMMISSION) "التاجر (المشتري)" else "الزبون",
+                    label = if (isCommission) "التاجر (المشتري)" else "الزبون",
                     selected = selectedCustomer,
                     options = listOf<Customer?>(null) + customers,
                     labelOf = { it?.name ?: "زبون نقدي (بدون حساب)" },
                     onSelect = { customerId = it?.id }
                 )
-                if (mode == InvMode.COMMISSION) {
+                if (isCommission) {
                     DropdownField(
                         label = "المورد (المزارع) *",
                         selected = selectedSupplier,
@@ -231,11 +249,11 @@ fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long) {
                     label = if (mode == InvMode.CONSIGNMENT) "مالك البضاعة (المورد)" else "المورد",
                     selected = selectedSupplier,
                     options = listOf<Supplier?>(null) + suppliers,
-                    labelOf = { it?.name ?: "بدون مورد (شراء نقدي)" },
+                    labelOf = { it?.name ?: if (isReceipt) "اختر المالك (المزارع / المورد)" else "بدون مورد (شراء نقدي)" },
                     onSelect = { supplierId = it?.id }
                 )
             }
-            if (mode == InvMode.COMMISSION) {
+            if (isCommission) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     AppTextField(
                         commissionRate, { v ->
@@ -260,9 +278,15 @@ fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long) {
                     commissionManual = false
                 }, modifier = Modifier.fillMaxWidth()) { Text("إعادة حساب العمولة من النسبة") }
             }
-            if (mode == InvMode.CONSIGNMENT && type == InvType.PURCHASE) {
+            if (isCommission) {
                 Text(
-                    "بضاعة أمانة: تُسجل في المخزون وتحت حساب المورد كالتزام، ويُسدد للمالك عند البيع.",
+                    "تُخصم الكميات من دفعات الأمانة المسجلة للمزارع. المرتجع والتالف يُسجَّلان من شاشة «الأمانات».",
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (isReceipt) {
+                Text(
+                    "استلام أمانة: تُسجَّل الكميات فقط (بلا قيد محاسبي ولا التزام مالي). تُباع لاحقاً بفاتورة عمولة، وتُخرَج المرتجعات والتالف من شاشة «الأمانات» قبل التصفية والفاتورة النهائية.",
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -301,7 +325,7 @@ fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long) {
                         AppTextField(
                             draft.price,
                             { v -> items[idx] = draft.copy(price = v) },
-                            "سعر الوحدة",
+                            if (isReceipt) "سعر تقديري (اختياري)" else "سعر الوحدة",
                             numeric = true,
                             modifier = Modifier.weight(1f)
                         )
@@ -328,6 +352,7 @@ fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long) {
             ) { Text("+ إضافة صنف") }
         }
 
+        if (!isReceipt) {
         SectionCard(title = "الحسميات والصافي") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 AppTextField(
@@ -343,11 +368,16 @@ fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long) {
             )
             androidx.compose.material3.HorizontalDivider(color = GreenPale)
             KvRow("المجموع", "${fmtMoney(subtotal)} $cur")
-            if (mode == InvMode.COMMISSION) KvRow("العمولة", "- ${fmtMoney(commission)} $cur")
+            if (isCommission) KvRow("العمولة", "- ${fmtMoney(commission)} $cur")
             if (other != 0.0) KvRow("حسميات متفرقة", "- ${fmtMoney(other)} $cur")
             if (feesVal != 0.0) KvRow("أجور", "- ${fmtMoney(feesVal)} $cur")
             if (sellerDisc != 0.0) KvRow("حسم بائع", "- ${fmtMoney(sellerDisc)} $cur")
-            KvRow("الصافي", "${fmtMoney(net)} $cur", bold = true, valueColor = GreenPrimary)
+            if (isCommission) {
+                KvRow("المطلوب من التاجر", "${fmtMoney(payBase)} $cur")
+                KvRow("صافي المستحق للمزارع", "${fmtMoney(net)} $cur", bold = true, valueColor = GreenPrimary)
+            } else {
+                KvRow("الصافي", "${fmtMoney(net)} $cur", bold = true, valueColor = GreenPrimary)
+            }
         }
 
         SectionCard(title = "طريقة الدفع") {
@@ -394,6 +424,8 @@ fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long) {
                 bold = true,
                 valueColor = if (remaining > 0) RedAccent else GreenPrimary
             )
+        }
+
         }
 
         SectionCard(title = "ملاحظات") {

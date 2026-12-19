@@ -1,11 +1,18 @@
 name: Build APK
 
+# كل دفعة (push) تُنتج APK موقّعاً ويُنشأ له إصدار (Release) جديد دون حذف أي إصدار قديم.
+# النسخة الأحدث على main تظهر كـ "Latest"، وفروع التطوير تظهر كـ Pre-release.
 on:
   push:
-    branches: [ "main", "feature/bazar-v1" ]
-  pull_request:
-    branches: [ "main" ]
+    branches: ["main", "feature/**", "fix/**"]
   workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -25,12 +32,49 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Prepare signing key
+        env:
+          KS_B64: ${{ secrets.BAZAR_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.BAZAR_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.BAZAR_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.BAZAR_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/bazar.jks"
+            echo "BAZAR_KEYSTORE_PATH=$RUNNER_TEMP/bazar.jks" >> "$GITHUB_ENV"
+            echo "BAZAR_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+            echo "BAZAR_KEY_ALIAS=$KS_ALIAS" >> "$GITHUB_ENV"
+            echo "BAZAR_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+            echo "Signing with the project key"
+          else
+            echo "No signing secrets found; falling back to the debug key"
+          fi
 
-      - name: Upload APK
+      - name: Unit tests (accounting rules)
+        run: gradle testDebugUnitTest --no-daemon
+
+      - name: Build release APK
+        run: gradle assembleRelease --no-daemon -PbuildNumber=${{ github.run_number }}
+
+      - name: Name the APK
+        run: cp app/build/outputs/apk/release/app-release.apk "bazar-v1.0.${{ github.run_number }}.apk"
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: bazar-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: bazar-apk-${{ github.run_number }}
+          path: bazar-v1.0.${{ github.run_number }}.apk
           if-no-files-found: error
+
+      - name: Publish release (history is kept, nothing is deleted)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v1.0.${{ github.run_number }}"
+          git log -1 --pretty=%B > notes.txt
+          echo "" >> notes.txt
+          echo "الفرع: ${{ github.ref_name }} — الإصدار: 1.0.${{ github.run_number }}" >> notes.txt
+          FLAG=""
+          if [ "${{ github.ref_name }}" != "main" ]; then FLAG="--prerelease"; fi
+          gh release create "$TAG" "bazar-v1.0.${{ github.run_number }}.apk" \
+            --title "بازار $TAG" --notes-file notes.txt --target "${{ github.sha }}" $FLAG

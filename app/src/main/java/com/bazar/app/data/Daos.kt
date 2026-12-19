@@ -9,6 +9,14 @@ import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
+private const val LINE_SUMMARY_SELECT =
+    "SELECT l.id AS lineId, l.lotId AS lotId, l.itemName AS itemName, l.receivedQty AS received, " +
+        "COALESCE(SUM(CASE WHEN e.type = 'SALE' THEN e.qty END), 0) AS sold, " +
+        "COALESCE(SUM(CASE WHEN e.type = 'RETURN' THEN e.qty END), 0) AS returned, " +
+        "COALESCE(SUM(CASE WHEN e.type = 'SPOIL' THEN e.qty END), 0) AS spoiled " +
+        "FROM consignment_lines l INNER JOIN consignment_lots t ON t.id = l.lotId " +
+        "LEFT JOIN consignment_events e ON e.lineId = l.id "
+
 @Dao
 interface SettingsDao {
     @Query("SELECT * FROM settings WHERE id = 1")
@@ -170,6 +178,9 @@ interface InvoiceDao {
     @Query("SELECT COUNT(*) FROM invoices WHERE number LIKE :prefix || '%'")
     suspend fun countByPrefix(prefix: String): Int
 
+    @Query("SELECT number FROM invoices WHERE number LIKE :prefix || '%'")
+    suspend fun numbersByPrefix(prefix: String): List<String>
+
     @Insert
     suspend fun insert(i: Invoice): Long
 
@@ -192,7 +203,8 @@ interface InvoiceDao {
     suspend fun deleteItems(invoiceId: Long)
 
     @Query(
-        "SELECT COALESCE(SUM(i.net), 0) FROM invoices i WHERE i.type = :type AND i.date BETWEEN :from AND :to"
+        "SELECT COALESCE(SUM(CASE WHEN i.type = 'SALE' AND i.mode = 'COMMISSION' THEN i.subtotal - i.sellerDiscount ELSE i.net END), 0) " +
+            "FROM invoices i WHERE i.type = :type AND i.date BETWEEN :from AND :to"
     )
     fun observeSumByType(type: String, from: Long, to: Long): Flow<Double>
 }
@@ -307,9 +319,17 @@ interface EntryDao {
 
     @Query(
         "SELECT l.accountId AS accountId, COALESCE(SUM(l.debit), 0) AS debit, COALESCE(SUM(l.credit), 0) AS credit " +
-            "FROM entry_lines l GROUP BY l.accountId"
+            "FROM entry_lines l INNER JOIN entries e ON e.id = l.entryId WHERE e.refType != 'ROLLOVER' GROUP BY l.accountId"
     )
     suspend fun balancesAll(): List<AccountBalance>
+
+    // الميزانية: مجموع كل الحركات حتى تاريخ معين، دون قيود الترحيل (حتى لا تُحسب الأرصدة مرتين)
+    @Query(
+        "SELECT l.accountId AS accountId, COALESCE(SUM(l.debit), 0) AS debit, COALESCE(SUM(l.credit), 0) AS credit " +
+            "FROM entry_lines l INNER JOIN entries e ON e.id = l.entryId " +
+            "WHERE e.date <= :to AND e.refType != 'ROLLOVER' GROUP BY l.accountId"
+    )
+    suspend fun balancesUpTo(to: Long): List<AccountBalance>
 
     @Query(
         "SELECT e.id AS entryId, e.date AS date, e.description AS description, e.refType AS refType, e.refId AS refId, " +
@@ -321,16 +341,20 @@ interface EntryDao {
     @Query(
         "SELECT e.id AS entryId, e.date AS date, e.description AS description, e.refType AS refType, e.refId AS refId, " +
             "l.debit AS debit, l.credit AS credit FROM entry_lines l INNER JOIN entries e ON e.id = l.entryId " +
-            "WHERE l.accountId = :accountId ORDER BY e.date, e.id, l.id"
+            "WHERE l.accountId = :accountId AND e.refType != 'ROLLOVER' ORDER BY e.date, e.id, l.id"
     )
     suspend fun statementAll(accountId: Long): List<StatementLine>
 
     @Query(
-        "SELECT COALESCE(SUM(l.debit), 0) - COALESCE(SUM(l.credit), 0) FROM entry_lines l WHERE l.accountId = :accountId"
+        "SELECT COALESCE(SUM(l.debit), 0) - COALESCE(SUM(l.credit), 0) FROM entry_lines l " +
+            "INNER JOIN entries e ON e.id = l.entryId WHERE l.accountId = :accountId AND e.refType != 'ROLLOVER'"
     )
     suspend fun accountBalance(accountId: Long): Double
 
-    @Query("SELECT l.accountId AS accountId, COALESCE(SUM(l.debit), 0) - COALESCE(SUM(l.credit), 0) AS debit, 0.0 AS credit FROM entry_lines l GROUP BY l.accountId")
+    @Query(
+        "SELECT l.accountId AS accountId, COALESCE(SUM(l.debit), 0) - COALESCE(SUM(l.credit), 0) AS debit, 0.0 AS credit " +
+            "FROM entry_lines l INNER JOIN entries e ON e.id = l.entryId WHERE e.refType != 'ROLLOVER' GROUP BY l.accountId"
+    )
     fun observeAccountBalances(): Flow<List<AccountBalance>>
 
     @Query("DELETE FROM entry_lines WHERE entryId IN (SELECT id FROM entries WHERE refType = :refType AND refId = :refId)")
@@ -338,4 +362,82 @@ interface EntryDao {
 
     @Query("DELETE FROM entries WHERE refType = :refType AND refId = :refId")
     suspend fun deleteEntriesByRef(refType: String, refId: Long)
+}
+
+@Dao
+interface ConsignmentDao {
+    @Insert
+    suspend fun insertLot(l: ConsignmentLot): Long
+
+    @Update
+    suspend fun updateLot(l: ConsignmentLot)
+
+    @Insert
+    suspend fun insertLines(lines: List<ConsignmentLine>): List<Long>
+
+    @Insert
+    suspend fun insertEvent(e: ConsignmentEvent): Long
+
+    @Query("SELECT * FROM consignment_lots ORDER BY status ASC, date DESC, id DESC")
+    fun observeLots(): Flow<List<ConsignmentLot>>
+
+    @Query("SELECT * FROM consignment_lots WHERE id = :id")
+    fun observeLot(id: Long): Flow<ConsignmentLot?>
+
+    @Query("SELECT * FROM consignment_lots WHERE id = :id")
+    suspend fun lot(id: Long): ConsignmentLot?
+
+    @Query("SELECT * FROM consignment_lots WHERE receiptInvoiceId = :invoiceId LIMIT 1")
+    suspend fun lotByReceipt(invoiceId: Long): ConsignmentLot?
+
+    @Query(LINE_SUMMARY_SELECT + "WHERE l.lotId = :lotId GROUP BY l.id ORDER BY l.id")
+    suspend fun lineSummaries(lotId: Long): List<LineSummary>
+
+    @Query(LINE_SUMMARY_SELECT + "WHERE l.lotId = :lotId GROUP BY l.id ORDER BY l.id")
+    fun observeLineSummaries(lotId: Long): Flow<List<LineSummary>>
+
+    @Query(LINE_SUMMARY_SELECT + "GROUP BY l.id ORDER BY l.id")
+    fun observeAllLineSummaries(): Flow<List<LineSummary>>
+
+    @Query(LINE_SUMMARY_SELECT + "WHERE l.id = :lineId GROUP BY l.id")
+    suspend fun lineSummary(lineId: Long): LineSummary?
+
+    @Query(
+        LINE_SUMMARY_SELECT +
+            "WHERE t.supplierId = :supplierId AND t.status = 'OPEN' AND l.itemName = :name GROUP BY l.id ORDER BY t.date, l.id"
+    )
+    suspend fun openLines(supplierId: Long, name: String): List<LineSummary>
+
+    @Query("SELECT * FROM consignment_events WHERE lotId = :lotId ORDER BY date DESC, id DESC")
+    fun observeEvents(lotId: Long): Flow<List<ConsignmentEvent>>
+
+    @Query("SELECT * FROM consignment_events WHERE lotId = :lotId ORDER BY date, id")
+    suspend fun events(lotId: Long): List<ConsignmentEvent>
+
+    @Query("SELECT * FROM consignment_events WHERE id = :id")
+    suspend fun event(id: Long): ConsignmentEvent?
+
+    @Query("DELETE FROM consignment_events WHERE id = :id")
+    suspend fun deleteEvent(id: Long)
+
+    @Query("SELECT COUNT(*) FROM consignment_events WHERE lotId = :lotId")
+    suspend fun eventCount(lotId: Long): Int
+
+    @Query("DELETE FROM consignment_events WHERE invoiceId = :invoiceId AND type = 'SALE'")
+    suspend fun deleteSaleEvents(invoiceId: Long)
+
+    @Query(
+        "SELECT COUNT(*) FROM consignment_events e INNER JOIN consignment_lots t ON t.id = e.lotId " +
+            "WHERE e.invoiceId = :invoiceId AND e.type = 'SALE' AND t.status = 'SETTLED'"
+    )
+    suspend fun settledSaleEvents(invoiceId: Long): Int
+
+    @Query("DELETE FROM consignment_events WHERE lotId = :lotId AND type = 'RETURN' AND note = :note")
+    suspend fun deleteAutoReturns(lotId: Long, note: String)
+
+    @Query("DELETE FROM consignment_lines WHERE lotId = :lotId")
+    suspend fun deleteLines(lotId: Long)
+
+    @Query("DELETE FROM consignment_lots WHERE id = :lotId")
+    suspend fun deleteLot(lotId: Long)
 }

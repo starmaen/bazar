@@ -5,6 +5,9 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+// رقم البناء يأتي من GitHub Actions (-PbuildNumber=...) فيزداد مع كل بناء ويُثبَّت التحديث فوق القديم
+val buildNumber = (project.findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
+
 android {
     namespace = "com.bazar.app"
     compileSdk = 35
@@ -13,12 +16,35 @@ android {
         applicationId = "com.bazar.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = buildNumber
+        versionName = "1.0.$buildNumber"
+    }
+
+    // توقيع ثابت للتطبيق: يلزم ليتحدّث التطبيق فوق النسخة السابقة دون حذفها وفقدان البيانات.
+    // يُقرأ من أسرار المستودع (GitHub Secrets) داخل Actions؛ وبدونها يُستخدم توقيع debug.
+    val keystorePath = System.getenv("BAZAR_KEYSTORE_PATH")
+    signingConfigs {
+        if (keystorePath != null && File(keystorePath).exists()) {
+            create("bazar") {
+                storeFile = File(keystorePath)
+                storePassword = System.getenv("BAZAR_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("BAZAR_KEY_ALIAS")
+                keyPassword = System.getenv("BAZAR_KEY_PASSWORD")
+            }
+        }
+    }
+
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = false
     }
 
     buildTypes {
+        debug {
+            signingConfigs.findByName("bazar")?.let { signingConfig = it }
+        }
         release {
+            signingConfig = signingConfigs.findByName("bazar") ?: signingConfigs.getByName("debug")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
@@ -52,4 +78,6 @@ dependencies {
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")
     ksp("androidx.room:room-compiler:2.6.1")
+
+    testImplementation("junit:junit:4.13.2")
 }

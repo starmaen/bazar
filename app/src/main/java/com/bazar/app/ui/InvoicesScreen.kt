@@ -214,8 +214,12 @@ fun InvoicesScreen(nav: NavHostController, type: String) {
             confirmLabel = "حذف",
             onConfirm = {
                 scope.launch {
-                    repo.deleteInvoice(inv.id)
-                    Toast.makeText(ctx, "تم حذف الفاتورة وعكس قيودها", Toast.LENGTH_SHORT).show()
+                    try {
+                        repo.deleteInvoice(inv.id)
+                        Toast.makeText(ctx, "تم حذف الفاتورة وعكس قيودها", Toast.LENGTH_SHORT).show()
+                    } catch (e: com.bazar.app.util.AccException) {
+                        Toast.makeText(ctx, e.message, Toast.LENGTH_LONG).show()
+                    }
                 }
             },
             onDismiss = { deleting = null }
