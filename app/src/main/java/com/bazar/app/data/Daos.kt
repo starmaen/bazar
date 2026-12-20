@@ -181,6 +181,12 @@ interface InvoiceDao {
     @Query("SELECT number FROM invoices WHERE number LIKE :prefix || '%'")
     suspend fun numbersByPrefix(prefix: String): List<String>
 
+    @Query("SELECT * FROM invoices WHERE type = 'SALE' AND customerId = :customerId ORDER BY date, id")
+    suspend fun salesOfCustomer(customerId: Long): List<Invoice>
+
+    @Query("SELECT * FROM invoices WHERE type = 'PURCHASE' AND mode != 'CONSIGNMENT' AND supplierId = :supplierId ORDER BY date, id")
+    suspend fun purchasesOfSupplier(supplierId: Long): List<Invoice>
+
     @Insert
     suspend fun insert(i: Invoice): Long
 
@@ -408,6 +414,12 @@ interface ConsignmentDao {
     )
     suspend fun openLines(supplierId: Long, name: String): List<LineSummary>
 
+    @Query(
+        LINE_SUMMARY_SELECT +
+            "WHERE t.supplierId = :supplierId AND t.status = 'OPEN' GROUP BY l.id ORDER BY l.itemName"
+    )
+    fun observeOpenLinesOfSupplier(supplierId: Long): Flow<List<LineSummary>>
+
     @Query("SELECT * FROM consignment_events WHERE lotId = :lotId ORDER BY date DESC, id DESC")
     fun observeEvents(lotId: Long): Flow<List<ConsignmentEvent>>
 
@@ -440,4 +452,34 @@ interface ConsignmentDao {
 
     @Query("DELETE FROM consignment_lots WHERE id = :lotId")
     suspend fun deleteLot(lotId: Long)
+}
+
+@Dao
+interface VoucherDao {
+    @Insert
+    suspend fun insert(v: Voucher): Long
+
+    @Query("SELECT * FROM vouchers ORDER BY date DESC, id DESC")
+    fun observeAll(): Flow<List<Voucher>>
+
+    @Query("SELECT * FROM vouchers WHERE id = :id")
+    suspend fun getById(id: Long): Voucher?
+
+    @Query("SELECT * FROM vouchers WHERE invoiceId = :invoiceId")
+    suspend fun ofInvoice(invoiceId: Long): List<Voucher>
+
+    @Query("SELECT number FROM vouchers WHERE number LIKE :prefix || '%'")
+    suspend fun numbersByPrefix(prefix: String): List<String>
+
+    @Query("DELETE FROM vouchers WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Insert
+    suspend fun insertAlloc(a: VoucherAlloc): Long
+
+    @Query("SELECT * FROM voucher_allocs WHERE voucherId = :voucherId")
+    suspend fun allocs(voucherId: Long): List<VoucherAlloc>
+
+    @Query("DELETE FROM voucher_allocs WHERE voucherId = :voucherId")
+    suspend fun deleteAllocs(voucherId: Long)
 }

@@ -111,4 +111,20 @@ class LedgerRulesTest {
         val l = LineSummary(1, 1, "بندورة", received = 100.0, sold = 60.0, returned = 10.0, spoiled = 5.0)
         assertEquals(25.0, l.remaining(), 0.001)
     }
+
+    @Test
+    fun receiptVoucherDebitsMoneyAndCreditsCustomer() {
+        val lines = LedgerRules.voucher(true, moneyAccountId = 1, partyAccountId = buyer, amount = 250.0, desc = "قبض")
+        balanced(lines)
+        assertEquals(250.0, debit(lines, 1), 0.001)
+        assertEquals(250.0, credit(lines, buyer), 0.001)
+    }
+
+    @Test
+    fun paymentVoucherDebitsSupplierAndCreditsMoney() {
+        val lines = LedgerRules.voucher(false, moneyAccountId = 7, partyAccountId = farmer, amount = 400.0, desc = "دفع")
+        balanced(lines)
+        assertEquals(400.0, debit(lines, farmer), 0.001)
+        assertEquals(400.0, credit(lines, 7), 0.001)
+    }
 }

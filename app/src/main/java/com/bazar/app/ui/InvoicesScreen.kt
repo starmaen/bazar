@@ -68,7 +68,6 @@ fun InvoicesScreen(nav: NavHostController, type: String) {
     val cur = settings?.currency ?: ""
     val paymentsByInvoice = remember(allPayments) { allPayments.groupBy { it.invoiceId } }
     var deleting by remember { mutableStateOf<Invoice?>(null) }
-    var partialFor by remember { mutableStateOf<Invoice?>(null) }
     var busy by remember { mutableStateOf(false) }
 
     ScreenScaffold(title = "فواتير ${typeLabel(type)}", onBack = { nav.popBackStack() }) {
@@ -125,18 +124,18 @@ fun InvoicesScreen(nav: NavHostController, type: String) {
                                 style = MaterialTheme.typography.bodySmall
                             )
                             TextButton(onClick = {
-                                scope.launch {
-                                    val err = repo.payPayment(p.id)
-                                    Toast.makeText(ctx, err ?: "تم تسجيل السداد", Toast.LENGTH_SHORT).show()
-                                }
-                            }) { Text("تسديد") }
+                                val kind = if (inv.type == InvType.SALE) "RECEIPT" else "PAYMENT"
+                                nav.navigate("voucher_edit?kind=$kind&invoiceId=${inv.id}&paymentId=${p.id}")
+                            }) { Text(if (inv.type == InvType.SALE) "إيصال قبض" else "إيصال دفع") }
                         }
                     }
-                    if (unpaid.size == 1) {
-                        OutlinedButton(onClick = { partialFor = inv }, modifier = Modifier.fillMaxWidth()) {
-                            Text("تسديد دفعة جزئية")
-                        }
-                    }
+                    OutlinedButton(
+                        onClick = {
+                            val kind = if (inv.type == InvType.SALE) "RECEIPT" else "PAYMENT"
+                            nav.navigate("voucher_edit?kind=$kind&invoiceId=${inv.id}&paymentId=0")
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(if (inv.type == InvType.SALE) "قبض دفعة (إيصال قبض)" else "دفع دفعة (إيصال دفع)") }
                 }
                 if (pays.any { it.paid }) {
                     Text(
@@ -223,33 +222,6 @@ fun InvoicesScreen(nav: NavHostController, type: String) {
                 }
             },
             onDismiss = { deleting = null }
-        )
-    }
-
-    partialFor?.let { inv ->
-        var amount by remember { mutableStateOf("") }
-        var error by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { partialFor = null },
-            title = { Text("تسديد دفعة جزئية - ${inv.number}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AppTextField(amount, { amount = it }, "المبلغ", numeric = true)
-                    if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    scope.launch {
-                        val err = repo.payPartial(inv.id, parseNum(amount))
-                        if (err != null) error = err else {
-                            Toast.makeText(ctx, "تم تسجيل الدفعة", Toast.LENGTH_SHORT).show()
-                            partialFor = null
-                        }
-                    }
-                }) { Text("تسديد") }
-            },
-            dismissButton = { TextButton(onClick = { partialFor = null }) { Text("إلغاء") } }
         )
     }
 }
