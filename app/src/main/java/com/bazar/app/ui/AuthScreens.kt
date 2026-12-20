@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -280,7 +282,7 @@ fun LoginScreen(onLogin: () -> Unit, onRegister: () -> Unit, onOwner: () -> Unit
     val status = remember { LicenseManager.status(ctx) }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 32.dp),
+        Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)
     ) {
@@ -335,7 +337,7 @@ fun RegisterScreen(onDone: () -> Unit, onBack: () -> Unit) {
     var error by remember { mutableStateOf("") }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -413,6 +415,7 @@ fun RegisterScreen(onDone: () -> Unit, onBack: () -> Unit) {
 
 @Composable
 fun OwnerLoginScreen(onSuccess: () -> Unit, onBack: () -> Unit) {
+    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var email by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
@@ -420,7 +423,7 @@ fun OwnerLoginScreen(onSuccess: () -> Unit, onBack: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)
     ) {
@@ -437,11 +440,20 @@ fun OwnerLoginScreen(onSuccess: () -> Unit, onBack: () -> Unit) {
         Button(
             enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp),
             onClick = {
+                val wait = LicenseManager.ownerLockRemainingSec(ctx)
+                if (wait > 0) {
+                    error = "محاولات كثيرة خاطئة. انتظر ${(wait + 59) / 60} دقيقة"
+                    return@Button
+                }
                 busy = true
                 scope.launch {
                     val key = withContext(Dispatchers.Default) { LicenseManager.ownerUnlock(email, pass) }
                     busy = false
-                    if (key == null) error = "بيانات الدخول غير صحيحة" else {
+                    if (key == null) {
+                        LicenseManager.ownerFailed(ctx)
+                        error = "بيانات الدخول غير صحيحة"
+                    } else {
+                        LicenseManager.ownerSucceeded(ctx)
                         OwnerSession.key = key
                         onSuccess()
                     }
@@ -473,7 +485,7 @@ fun OwnerVaultScreen(onExit: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

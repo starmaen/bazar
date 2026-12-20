@@ -56,7 +56,7 @@ sealed interface LicenseStatus {
 object LicenseCore {
     const val OWNER_EMAIL = "starsyria2500@gmail.com"
     const val EPOCH_DAY_OFFSET = 19723 // أيام من 1970-01-01 حتى 2024-01-01
-    const val KDF_ITERATIONS = 120_000
+    const val KDF_ITERATIONS = 300_000 // للمفاتيح الجديدة؛ المفاتيح القديمة تحمل عدد تكراراتها داخلها
     private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
     private const val PAYLOAD_LEN = 12
     private const val SIG_LEN = 64

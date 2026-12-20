@@ -27,6 +27,8 @@ object LicenseManager {
     private const val K_SALT = "salt"
     private const val K_HASH = "hash"
     private const val K_ARCHIVE = "owner_archive"
+    private const val K_FAILS = "owner_fails"
+    private const val K_LOCK = "owner_lock_until"
 
     val enabled: Boolean get() = BuildConfig.LICENSE_PUBKEY.isNotBlank()
 
@@ -97,6 +99,27 @@ object LicenseManager {
     fun ownerUnlock(email: String, password: String): ByteArray? {
         if (!enabled || BuildConfig.OWNER_BLOB.isBlank()) return null
         return LicenseCore.decryptOwnerBlob(LicenseCore.hexToBytes(BuildConfig.OWNER_BLOB), email, password)
+    }
+
+    /** حماية من التخمين على الجهاز: بعد 5 محاولات خاطئة يُقفل الدخول 5 دقائق ويتضاعف القفل مع كل خطأ (حتى 24 ساعة). */
+    fun ownerLockRemainingSec(ctx: Context): Long {
+        val until = prefs(ctx).getLong(K_LOCK, 0)
+        return ((until - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
+    }
+
+    fun ownerFailed(ctx: Context) {
+        val p = prefs(ctx)
+        val f = p.getInt(K_FAILS, 0) + 1
+        val e = p.edit().putInt(K_FAILS, f)
+        if (f >= 5) {
+            val minutes = minOf(5L shl (minOf(f - 5, 10)), 1440L)
+            e.putLong(K_LOCK, System.currentTimeMillis() + minutes * 60_000L)
+        }
+        e.apply()
+    }
+
+    fun ownerSucceeded(ctx: Context) {
+        prefs(ctx).edit().remove(K_FAILS).remove(K_LOCK).apply()
     }
 
     fun archive(ctx: Context): List<ArchiveEntry> {
