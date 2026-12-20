@@ -60,7 +60,15 @@ jobs:
           }
 
       - name: Build release APK
-        run: gradle assembleRelease --no-daemon -PbuildNumber=${{ github.run_number }}
+        env:
+          BAZAR_LICENSE_PUBKEY: ${{ secrets.BAZAR_LICENSE_PUBKEY }}
+          BAZAR_OWNER_BLOB: ${{ secrets.BAZAR_OWNER_BLOB }}
+        run: |
+          set -o pipefail
+          gradle assembleRelease --no-daemon -PbuildNumber=${{ github.run_number }} 2>&1 | tee build2.log || {
+            grep -E "^e: |error:|FAILED|What went wrong" -A2 build2.log | head -30 | while IFS= read -r l; do echo "::error::${l}"; done
+            exit 1
+          }
 
       - name: Name the APK
         run: cp app/build/outputs/apk/release/app-release.apk "bazar-v1.0.${{ github.run_number }}.apk"

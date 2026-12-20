@@ -11,6 +11,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -152,6 +153,19 @@ fun InvoicesScreen(nav: NavHostController, type: String) {
                             BackupManager.shareText(ctx, InvoiceRenderer.plainText(data), "فاتورة ${inv.number}")
                         }
                     }) { Icon(Icons.Filled.Share, contentDescription = "مشاركة نصية", tint = GreenPrimary) }
+                    IconButton(enabled = !busy, onClick = {
+                        scope.launch {
+                            busy = true
+                            try {
+                                val data = withContext(Dispatchers.IO) { buildPrintData(repo, inv) }
+                                val bytes = withContext(Dispatchers.Default) { InvoiceRenderer.renderPdf(data) }
+                                com.bazar.app.pdf.PrintHelper.printPdf(ctx, bytes, "فاتورة ${inv.number}")
+                            } catch (e: Exception) {
+                                Toast.makeText(ctx, "تعذرت الطباعة: ${e.message}", Toast.LENGTH_LONG).show()
+                            }
+                            busy = false
+                        }
+                    }) { Icon(Icons.Filled.Print, contentDescription = "طباعة", tint = GreenPrimary) }
                     IconButton(enabled = !busy, onClick = {
                         scope.launch {
                             busy = true

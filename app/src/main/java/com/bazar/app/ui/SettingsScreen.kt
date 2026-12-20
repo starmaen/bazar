@@ -226,9 +226,7 @@ fun SettingsScreen(nav: NavHostController) {
             }
         }
 
-        SectionCard(title = "عن التطبيق") {
-            Text("بازار - تطبيق محلي لإدارة تجارة الخضروات والفواكه، يعمل بدون إنترنت.", style = MaterialTheme.typography.bodySmall)
-        }
+        AboutSection(nav)
     }
 
     infoDialog?.let { msg ->
