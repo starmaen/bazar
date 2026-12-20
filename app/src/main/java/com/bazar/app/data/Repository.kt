@@ -2,6 +2,7 @@ package com.bazar.app.data
 
 import androidx.room.withTransaction
 import com.bazar.app.util.AccException
+import com.bazar.app.util.commissionSettlement
 import com.bazar.app.util.computeTotals
 import com.bazar.app.util.fmtQty
 import com.bazar.app.util.isCommissionSale
@@ -312,8 +313,14 @@ class Repository(val db: AppDatabase) {
                 )
                 if (!receipt && t.net <= 0) throw AccException("صافي الفاتورة يجب أن يكون أكبر من صفر")
                 if (commissionSale && t.payBase <= 0) throw AccException("قيمة الفاتورة بعد حسم البائع يجب أن تكون أكبر من صفر")
+                val cs = if (commissionSale) {
+                    commissionSettlement(t, draft.paymentMethod == PayMethod.CASH, draft.paidAmount, draft.paidToFarmer, draft.directToFarmer)
+                } else null
+                if (cs != null && cs.direct > 0 && customer == null)
+                    throw AccException("الدفع المباشر من التاجر للمزارع يحتاج اختيار التاجر")
                 val paid = when {
                     receipt -> 0.0
+                    cs != null -> cs.toBox
                     draft.paymentMethod == PayMethod.CASH -> t.payBase
                     else -> round2(draft.paidAmount).coerceIn(0.0, t.payBase)
                 }
@@ -323,6 +330,7 @@ class Repository(val db: AppDatabase) {
                     id = 0, number = number, subtotal = t.subtotal, commission = t.commission,
                     otherDiscounts = t.other, fees = t.fees, sellerDiscount = t.sellerDiscount, net = t.net,
                     paidAmount = paid, warehouseId = warehouseId,
+                    paidToFarmer = cs?.farmerCash ?: 0.0, directToFarmer = cs?.direct ?: 0.0,
                     paymentMethod = if (receipt) PayMethod.CASH else draft.paymentMethod,
                     customerName = customer?.name ?: draft.customerName,
                     supplierName = supplier?.name ?: draft.supplierName,
@@ -342,7 +350,7 @@ class Repository(val db: AppDatabase) {
                 }
 
                 if (!receipt) {
-                    val remaining = round2(t.payBase - paid)
+                    val remaining = cs?.buyerRemaining ?: round2(t.payBase - paid)
                     if (remaining > 0) {
                         val toInsert = if (saved.paymentMethod == PayMethod.INSTALLMENT && installments.isNotEmpty()) {
                             installments.filter { it.amount > 0 }.map {
@@ -363,9 +371,19 @@ class Repository(val db: AppDatabase) {
         val lines: List<EntryLine>
         if (inv.mode == InvMode.COMMISSION) {
             val sup = supplier ?: throw AccException("اختر المورد (المزارع) لفاتورة العمولة")
-            // البضاعة ملك المزارع: تُخصم من دفعة الأمانة الخاصة به لا من مخزون المركز
+            // البضاعة تدخل وتخرج في العملية نفسها: لا تمس مخزون المركز، ولا يلزم لها فاتورة شراء.
+            // وإن كان للمزارع دفعة أمانة مفتوحة بها المادة تُخصم منها الكمية تلقائياً.
             allocateConsignment(inv, items, sup)
-            lines = LedgerRules.commissionSale(inv, acc, customer?.accountId, sup.accountId)
+            val mainLines = LedgerRules.commissionSale(inv, acc, customer?.accountId, sup.accountId)
+            postEntry(inv.date, "فاتورة عمولة ${inv.number} - المزارع ${sup.name} / التاجر ${inv.customerName.ifBlank { "نقدي" }}", RefType.INVOICE, inv.id, mainLines)
+            val delivery = LedgerRules.farmerDelivery(
+                acc, sup.accountId, customer?.accountId, inv.paidToFarmer, inv.directToFarmer,
+                "تسليم للمزارع ${sup.name} ضمن فاتورة عمولة ${inv.number}"
+            )
+            if (delivery.isNotEmpty()) {
+                postEntry(inv.date, "تسليم للمزارع ${sup.name} ضمن فاتورة عمولة ${inv.number}", RefType.INVOICE, inv.id, delivery)
+            }
+            return
         } else {
             var cogsValue = 0.0
             for (row in items) {
@@ -467,12 +485,7 @@ class Repository(val db: AppDatabase) {
                 )
                 left = round2(left - take)
             }
-            if (left > 0) {
-                throw AccException(
-                    "المتاح من «$name» لدى المورد ${supplier.name} أقل من المطلوب بمقدار ${fmtQty(left)} كغ. " +
-                        "سجّل استلام أمانة لهذه الكمية أولاً (من فاتورة شراء ← استلام أمانة) أو عدّل الكمية"
-                )
-            }
+            // ما زاد عن دفعات الأمانة المسجلة يُباع مباشرة (بيع وشراء في عملية واحدة) فلا يُرفض
         }
     }
 

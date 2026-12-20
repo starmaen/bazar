@@ -18,6 +18,7 @@ import com.bazar.app.util.fmtMoney
 import com.bazar.app.util.fmtQty
 import com.bazar.app.util.modeLabel
 import com.bazar.app.util.payLabel
+import com.bazar.app.util.buyerRemaining
 import com.bazar.app.util.payBase
 import com.bazar.app.util.round2
 import com.bazar.app.util.typeLabel
@@ -187,9 +188,14 @@ object InvoiceRenderer {
         b.band(24f)
         b.ops += TextOp(b.y - 6f, RIGHT - 4, "الصافي: ${fmtMoney(inv.net)} $cur", 12.5f, true, GREEN, Paint.Align.RIGHT)
         b.y += 4f
-        if (inv.mode == InvMode.COMMISSION && isSale) totalLine("المطلوب من التاجر", inv.payBase())
-        totalLine("المدفوع", inv.paidAmount)
-        val remaining = round2(inv.payBase() - inv.paidAmount)
+        if (inv.mode == InvMode.COMMISSION && isSale) {
+            totalLine("المطلوب من التاجر", inv.payBase())
+            if (inv.paidToFarmer > 0) totalLine("مسلَّم للمزارع نقداً", inv.paidToFarmer)
+            if (inv.directToFarmer > 0) totalLine("دفعه التاجر للمزارع مباشرة", inv.directToFarmer)
+            totalLine("المتبقي للمزارع", round2(inv.net - inv.paidToFarmer - inv.directToFarmer), true)
+        }
+        totalLine("المدفوع (للصندوق)", inv.paidAmount)
+        val remaining = inv.buyerRemaining()
         if (remaining > 0) totalLine("المتبقي", remaining, true)
 
         // Installments
@@ -352,7 +358,10 @@ object InvoiceRenderer {
         if (inv.sellerDiscount > 0) sb.appendLine("حسم بائع: ${fmtMoney(inv.sellerDiscount)} $cur")
         sb.appendLine("الصافي: ${fmtMoney(inv.net)} $cur")
         sb.appendLine("طريقة الدفع: ${payLabel(inv.paymentMethod)} | المدفوع: ${fmtMoney(inv.paidAmount)} $cur")
-        val rem = round2(inv.payBase() - inv.paidAmount)
+        if (inv.mode == InvMode.COMMISSION && inv.type == InvType.SALE) {
+            sb.appendLine("مسلَّم للمزارع نقداً: ${fmtMoney(inv.paidToFarmer)} | مباشرة من التاجر: ${fmtMoney(inv.directToFarmer)} | المتبقي للمزارع: ${fmtMoney(inv.net - inv.paidToFarmer - inv.directToFarmer)} $cur")
+        }
+        val rem = inv.buyerRemaining()
         if (rem > 0) sb.appendLine("المتبقي: ${fmtMoney(rem)} $cur")
         if (inv.notes.isNotBlank()) sb.appendLine("ملاحظات: ${inv.notes}")
         return sb.toString().trim()

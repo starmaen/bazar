@@ -51,7 +51,13 @@ jobs:
           fi
 
       - name: Unit tests (accounting rules)
-        run: gradle testDebugUnitTest --no-daemon
+        run: |
+          set -o pipefail
+          gradle testDebugUnitTest --no-daemon 2>&1 | tee build.log || {
+            # نُظهر أسباب الفشل كتعليقات (annotations) ليسهل تشخيصها
+            grep -E "^e: |FAILED|AssertionError|error:" build.log | head -25 | while IFS= read -r l; do echo "::error::${l}"; done
+            exit 1
+          }
 
       - name: Build release APK
         run: gradle assembleRelease --no-daemon -PbuildNumber=${{ github.run_number }}

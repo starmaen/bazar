@@ -55,3 +55,40 @@ fun computeTotals(
 /** المبلغ الذي يُسدَّد على الفاتورة (يختلف عن الصافي في فاتورة العمولة). */
 fun Invoice.payBase(): Double =
     if (isCommissionSale(type, mode)) round2(subtotal - sellerDiscount) else net
+
+/**
+ * التسوية في فاتورة العمولة (بيع وشراء في عملية واحدة):
+ * - toBox: ما يدخل الصندوق من التاجر (المشتري).
+ * - direct: ما دفعه التاجر للمزارع مباشرة (لا يمر بالصندوق).
+ * - farmerCash: ما يُسلَّم للمزارع نقداً من الصندوق.
+ * - buyerRemaining: المتبقي على التاجر. farmerRemaining: المتبقي للمزارع في حسابه.
+ */
+data class CommissionSettlement(
+    val toBox: Double,
+    val direct: Double,
+    val farmerCash: Double,
+    val buyerRemaining: Double,
+    val farmerRemaining: Double
+)
+
+fun commissionSettlement(
+    t: InvoiceTotals,
+    buyerPaysCash: Boolean,
+    buyerPaidNow: Double,
+    farmerCash: Double,
+    direct: Double
+): CommissionSettlement {
+    val net = t.net.coerceAtLeast(0.0)
+    val base = t.payBase.coerceAtLeast(0.0)
+    val d = round2(direct).coerceIn(0.0, minOf(base, net))
+    val fc = round2(farmerCash).coerceIn(0.0, round2(net - d).coerceAtLeast(0.0))
+    val toBox = if (buyerPaysCash) round2(base - d) else round2(buyerPaidNow).coerceIn(0.0, round2(base - d).coerceAtLeast(0.0))
+    return CommissionSettlement(
+        toBox = toBox, direct = d, farmerCash = fc,
+        buyerRemaining = round2(base - toBox - d),
+        farmerRemaining = round2(net - fc - d)
+    )
+}
+
+/** المتبقي على الطرف الدافع للفاتورة بعد المدفوع للصندوق والدفع المباشر للمزارع. */
+fun Invoice.buyerRemaining(): Double = round2(payBase() - paidAmount - directToFarmer)

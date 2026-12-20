@@ -54,6 +54,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.NavType
 import androidx.navigation.navArgument
 import androidx.compose.material.icons.filled.LocalShipping
+import androidx.compose.material.icons.filled.LocalOffer
+import com.bazar.app.ui.GoldAccent
 import com.bazar.app.ui.ConsignmentDetailScreen
 import com.bazar.app.ui.ConsignmentScreen
 import com.bazar.app.ui.CashBookScreen
@@ -219,9 +221,16 @@ fun HomeScreen(nav: NavHostController) {
                     MaterialTheme.colorScheme.primary, Modifier.weight(1f)
                 ) { nav.navigate("invoice_edit?type=${InvType.SALE}&copyFrom=0") }
                 HomeTile(
-                    "فاتورة شراء", "شراء وأمانة", Icons.Filled.ShoppingCart,
+                    "فاتورة شراء", "شراء واستلام أمانة", Icons.Filled.ShoppingCart,
                     MaterialTheme.colorScheme.secondary, Modifier.weight(1f)
                 ) { nav.navigate("invoice_edit?type=${InvType.PURCHASE}&copyFrom=0") }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                HomeTile(
+                    "بيع بالعمولة", "سمسرة: مورد ومشترٍ وتسوية", Icons.Filled.LocalOffer,
+                    GoldAccent, Modifier.weight(1f)
+                ) { nav.navigate("invoice_edit?type=${InvType.SALE}&copyFrom=0&mode=COMMISSION") }
+                Spacer(Modifier.weight(1f))
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 HomeTile("فواتير البيع", "عرض وطباعة ومشاركة", Icons.Filled.Storefront, MaterialTheme.colorScheme.tertiary, Modifier.weight(1f)) {

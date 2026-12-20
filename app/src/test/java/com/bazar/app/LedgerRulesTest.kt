@@ -7,6 +7,7 @@ import com.bazar.app.data.Invoice
 import com.bazar.app.data.LedgerRules
 import com.bazar.app.data.PayMethod
 import com.bazar.app.data.LineSummary
+import com.bazar.app.util.commissionSettlement
 import com.bazar.app.util.computeTotals
 import com.bazar.app.util.payBase
 import com.bazar.app.util.round2
@@ -126,5 +127,34 @@ class LedgerRulesTest {
         balanced(lines)
         assertEquals(400.0, debit(lines, farmer), 0.001)
         assertEquals(400.0, credit(lines, 7), 0.001)
+    }
+
+    @Test
+    fun commissionSettlementCashBuyerPartialFarmerPayment() {
+        val t = computeTotals(InvType.SALE, InvMode.COMMISSION, listOf(1000.0), 50.0, 0.0, 0.0, 0.0)
+        val cs = commissionSettlement(t, true, 0.0, 600.0, 0.0)
+        assertEquals(1000.0, cs.toBox, 0.001)      // التاجر دفع كل شيء للصندوق
+        assertEquals(600.0, cs.farmerCash, 0.001)  // سُلِّم للمزارع 600 من الصندوق
+        assertEquals(350.0, cs.farmerRemaining, 0.001) // المتبقي له في حسابه
+        assertEquals(0.0, cs.buyerRemaining, 0.001)
+    }
+
+    @Test
+    fun commissionSettlementDirectPaymentByBuyer() {
+        val t = computeTotals(InvType.SALE, InvMode.COMMISSION, listOf(1000.0), 50.0, 0.0, 0.0, 0.0)
+        val cs = commissionSettlement(t, true, 0.0, 300.0, 200.0)
+        assertEquals(800.0, cs.toBox, 0.001)       // 200 دفعها التاجر للمزارع مباشرة
+        assertEquals(450.0, cs.farmerRemaining, 0.001) // 950 صافي - 300 نقداً - 200 مباشرة
+        assertEquals(0.0, cs.buyerRemaining, 0.001)
+    }
+
+    @Test
+    fun commissionFarmerDeliveryEntries() {
+        val a = acc
+        val lines = LedgerRules.farmerDelivery(a, farmer, buyer, cashPaid = 300.0, direct = 200.0, desc = "تسليم")
+        balanced(lines)
+        assertEquals(500.0, debit(lines, farmer), 0.001)
+        assertEquals(300.0, credit(lines, a.cash), 0.001)
+        assertEquals(200.0, credit(lines, buyer), 0.001)
     }
 }
