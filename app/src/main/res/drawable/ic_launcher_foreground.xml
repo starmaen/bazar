@@ -4,13 +4,31 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#FFD54F"
-        android:pathData="M54,30 C64,38 70,48 70,58 C70,72 62,80 54,80 C46,80 38,72 38,58 C38,48 44,38 54,30 Z" />
-    <path
-        android:fillColor="#A5D6A7"
-        android:pathData="M54,30 C56,22 62,18 70,18 C69,26 63,31 54,30 Z" />
-    <path
-        android:fillColor="#1B5E20"
-        android:pathData="M52,42 L56,42 L56,78 L52,78 Z" />
+    <group
+        android:pivotX="0"
+        android:pivotY="0"
+        android:scaleX="0.6"
+        android:scaleY="0.6"
+        android:translateX="24"
+        android:translateY="26">
+        <!-- المقبض -->
+        <path
+            android:pathData="M26,52 C26,14 74,14 74,52"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineCap="round"
+            android:strokeWidth="3.5" />
+        <!-- الثمار -->
+        <path android:fillColor="#E53935" android:pathData="M27,41 a11,11 0 1,0 22,0 a11,11 0 1,0 -22,0" />
+        <path android:fillColor="#FF9800" android:pathData="M43,37 a12,12 0 1,0 24,0 a12,12 0 1,0 -24,0" />
+        <path android:fillColor="#8BC34A" android:pathData="M59,45 a10,10 0 1,0 20,0 a10,10 0 1,0 -20,0" />
+        <!-- ورقة -->
+        <path android:fillColor="#A5D6A7" android:pathData="M52,27 C54,18 62,16 66,18 C65,26 59,29 52,27 Z" />
+        <!-- السلة -->
+        <path android:fillColor="#FFFFFF" android:pathData="M20,50 L80,50 L72,82 L28,82 Z" />
+        <path android:pathData="M24,61 L76,61" android:strokeColor="#2E7D32" android:strokeLineCap="round" android:strokeWidth="2" />
+        <path android:pathData="M24,72 L76,72" android:strokeColor="#2E7D32" android:strokeLineCap="round" android:strokeWidth="2" />
+        <path android:pathData="M40,50 L38,82" android:strokeColor="#2E7D32" android:strokeLineCap="round" android:strokeWidth="2" />
+        <path android:pathData="M60,50 L62,82" android:strokeColor="#2E7D32" android:strokeLineCap="round" android:strokeWidth="2" />
+        <path android:fillColor="#FFD54F" android:pathData="M18,47 L82,47 L82,53 L18,53 Z" />
+    </group>
 </vector>

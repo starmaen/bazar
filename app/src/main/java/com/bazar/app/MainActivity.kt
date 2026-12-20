@@ -35,6 +35,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -58,6 +61,12 @@ import androidx.compose.material.icons.filled.LocalOffer
 import com.bazar.app.ui.GoldAccent
 import com.bazar.app.ui.ConsignmentDetailScreen
 import com.bazar.app.ui.ConsignmentScreen
+import com.bazar.app.ui.AuthHost
+import com.bazar.app.ui.OwnerLoginScreen
+import com.bazar.app.ui.OwnerVaultScreen
+import com.bazar.app.license.LicenseManager
+import com.bazar.app.license.LicenseStatus
+import com.bazar.app.license.OwnerSession
 import com.bazar.app.ui.CashBookScreen
 import com.bazar.app.ui.VoucherEditorScreen
 import androidx.compose.material.icons.filled.AccountBalanceWallet
@@ -82,10 +91,25 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                BazarTheme { AppNav() }
+                BazarTheme { Root() }
             }
         }
     }
+}
+
+@Composable
+fun Root() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var authed by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(!LicenseManager.enabled) }
+    // إن انتهت صلاحية الترخيص أثناء الاستخدام يعود التطبيق إلى شاشة الدخول
+    LaunchedEffect(authed) {
+        while (authed && LicenseManager.enabled) {
+            kotlinx.coroutines.delay(60_000)
+            val st = LicenseManager.status(ctx)
+            if (st !is LicenseStatus.Valid && st !is LicenseStatus.Disabled) authed = false
+        }
+    }
+    if (authed) AppNav() else AuthHost(onAuthenticated = { authed = true })
 }
 
 @Composable
@@ -111,6 +135,15 @@ fun AppNav() {
             InvoiceEditorScreen(nav, type, copyFrom, mode)
         }
         composable("consignment") { ConsignmentScreen(nav) }
+        composable("owner_login") {
+            OwnerLoginScreen(
+                onSuccess = { nav.navigate("owner_vault") { popUpTo("owner_login") { inclusive = true } } },
+                onBack = { nav.popBackStack() }
+            )
+        }
+        composable("owner_vault") {
+            OwnerVaultScreen(onExit = { OwnerSession.clear(); nav.popBackStack() })
+        }
         composable("cashbook") { CashBookScreen(nav) }
         composable(
             "voucher_edit?kind={kind}&invoiceId={invoiceId}&paymentId={paymentId}&customerId={customerId}&supplierId={supplierId}",

@@ -8,6 +8,11 @@ plugins {
 // رقم البناء يأتي من GitHub Actions (-PbuildNumber=...) فيزداد مع كل بناء ويُثبَّت التحديث فوق القديم
 val buildNumber = (project.findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
 
+// مفتاح الترخيص العام والمفتاح الخاص المشفّر (حجرة المالك) يأتيان من أسرار المستودع، ولا يُخزَّنان في الكود.
+// بدونهما (بناء محلي/تطوير) يعمل التطبيق بلا ترخيص.
+val licensePubKey = System.getenv("BAZAR_LICENSE_PUBKEY") ?: ""
+val ownerBlob = System.getenv("BAZAR_OWNER_BLOB") ?: ""
+
 android {
     namespace = "com.bazar.app"
     compileSdk = 35
@@ -18,6 +23,8 @@ android {
         targetSdk = 35
         versionCode = buildNumber
         versionName = "1.0.$buildNumber"
+        buildConfigField("String", "LICENSE_PUBKEY", "\"$licensePubKey\"")
+        buildConfigField("String", "OWNER_BLOB", "\"$ownerBlob\"")
     }
 
     // توقيع ثابت للتطبيق: يلزم ليتحدّث التطبيق فوق النسخة السابقة دون حذفها وفقدان البيانات.
@@ -58,6 +65,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
