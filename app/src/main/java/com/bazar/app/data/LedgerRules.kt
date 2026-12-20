@@ -79,4 +79,22 @@ object LedgerRules {
     fun voucher(receipt: Boolean, moneyAccountId: Long, partyAccountId: Long, amount: Double, desc: String): List<EntryLine> =
         if (receipt) listOf(dr(moneyAccountId, amount, desc), cr(partyAccountId, amount, desc))
         else listOf(dr(partyAccountId, amount, desc), cr(moneyAccountId, amount, desc))
+
+    /**
+     * تسوية المزارع في فاتورة العمولة: ما سُلِّم له نقداً من الصندوق، وما دفعه له التاجر مباشرة.
+     * الباقي (الصافي − المسلَّم) يبقى في حسابه دائناً.
+     */
+    fun farmerDelivery(a: Accounts, farmerAccountId: Long, buyerAccountId: Long?, cashPaid: Double, direct: Double, desc: String): List<EntryLine> {
+        val cash = round2(cashPaid)
+        val dir = round2(direct)
+        val lines = mutableListOf<EntryLine>()
+        if (cash + dir <= 0) return lines
+        lines += dr(farmerAccountId, round2(cash + dir), desc)
+        if (cash > 0) lines += cr(a.cash, cash, desc)
+        if (dir > 0) {
+            val buyer = buyerAccountId ?: throw AccException("الدفع المباشر للمزارع يحتاج اختيار التاجر")
+            lines += cr(buyer, dir, desc)
+        }
+        return lines
+    }
 }

@@ -167,7 +167,9 @@ data class Invoice(
     val paymentMethod: String = PayMethod.CASH,
     val warehouseId: Long = 0,
     val notes: String = "",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val paidToFarmer: Double = 0.0,   // عمولة: ما سُلِّم للمزارع نقداً من الصندوق
+    val directToFarmer: Double = 0.0  // عمولة: ما دفعه التاجر للمزارع مباشرة
 )
 
 @Entity(tableName = "invoice_items")
