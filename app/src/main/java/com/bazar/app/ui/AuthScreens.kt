@@ -34,6 +34,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -181,6 +184,23 @@ fun BazarLogo(size: Dp, modifier: Modifier = Modifier) {
     }
 }
 
+/** ألوان حقول الإدخال: نص واضح دائماً (أسود/أبيض حسب الثيم) وحدود وعناوين خضراء. */
+@Composable
+fun authFieldColors(): TextFieldColors = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+    disabledTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    cursorColor = MaterialTheme.colorScheme.primary,
+    focusedBorderColor = MaterialTheme.colorScheme.primary,
+    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+    focusedLabelColor = MaterialTheme.colorScheme.primary,
+    unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    focusedTrailingIconColor = MaterialTheme.colorScheme.onSurface,
+    unfocusedTrailingIconColor = MaterialTheme.colorScheme.onSurface,
+    focusedContainerColor = MaterialTheme.colorScheme.surface,
+    unfocusedContainerColor = MaterialTheme.colorScheme.surface
+)
+
 @Composable
 fun BrandHeader(logoSize: Dp = 120.dp, onLogoSecret: (() -> Unit)? = null) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -202,6 +222,7 @@ fun BrandHeader(logoSize: Dp = 120.dp, onLogoSecret: (() -> Unit)? = null) {
 fun PasswordField(value: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier) {
     var show by remember { mutableStateOf(false) }
     OutlinedTextField(
+        colors = authFieldColors(),
         value = value, onValueChange = onChange, label = { Text(label) }, singleLine = true,
         modifier = modifier.fillMaxWidth(),
         visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
@@ -223,6 +244,11 @@ private enum class AuthPage { LOGIN, REGISTER, OWNER_LOGIN, OWNER_VAULT }
 @Composable
 fun AuthHost(onAuthenticated: () -> Unit) {
     var page by remember { mutableStateOf(AuthPage.LOGIN) }
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground
+    ) {
     when (page) {
         AuthPage.LOGIN -> LoginScreen(
             onLogin = onAuthenticated,
@@ -241,6 +267,7 @@ fun AuthHost(onAuthenticated: () -> Unit) {
             BackHandler { OwnerSession.clear(); page = AuthPage.LOGIN }
             OwnerVaultScreen(onExit = { OwnerSession.clear(); page = AuthPage.LOGIN })
         }
+    }
     }
 }
 
@@ -264,6 +291,7 @@ fun LoginScreen(onLogin: () -> Unit, onRegister: () -> Unit, onOwner: () -> Unit
             color = if (status is LicenseStatus.Valid || status is LicenseStatus.Disabled) GreenPrimary else RedAccent
         )
         OutlinedTextField(
+        colors = authFieldColors(),
             value = user, onValueChange = { user = it; error = "" }, label = { Text("اسم المستخدم") },
             singleLine = true, modifier = Modifier.fillMaxWidth()
         )
@@ -339,6 +367,7 @@ fun RegisterScreen(onDone: () -> Unit, onBack: () -> Unit) {
             }
             SectionCard(title = "2) كود التفعيل") {
                 OutlinedTextField(
+        colors = authFieldColors(),
                     value = code, onValueChange = { code = it; error = "" }, label = { Text("الصق كود التفعيل هنا") },
                     modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 6,
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
@@ -351,6 +380,7 @@ fun RegisterScreen(onDone: () -> Unit, onBack: () -> Unit) {
         if (needsAccount) {
             SectionCard(title = if (needsCode) "3) حسابك" else "إنشاء الحساب") {
                 OutlinedTextField(
+        colors = authFieldColors(),
                     value = user, onValueChange = { user = it; error = "" }, label = { Text("اسم المستخدم") },
                     singleLine = true, modifier = Modifier.fillMaxWidth()
                 )
@@ -397,6 +427,7 @@ fun OwnerLoginScreen(onSuccess: () -> Unit, onBack: () -> Unit) {
         BazarLogo(72.dp)
         Text("دخول المالك", style = MaterialTheme.typography.titleLarge, color = GreenPrimary)
         OutlinedTextField(
+        colors = authFieldColors(),
             value = email, onValueChange = { email = it; error = "" }, label = { Text("البريد الإلكتروني") },
             singleLine = true, modifier = Modifier.fillMaxWidth(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email)
@@ -454,10 +485,12 @@ fun OwnerVaultScreen(onExit: () -> Unit) {
 
         SectionCard(title = "توليد كود تفعيل") {
             OutlinedTextField(
+        colors = authFieldColors(),
                 value = deviceInput, onValueChange = { deviceInput = it; message = "" },
                 label = { Text("كود هاتف المستخدم") }, singleLine = true, modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
+        colors = authFieldColors(),
                 value = customer, onValueChange = { customer = it },
                 label = { Text("اسم العميل (للأرشيف)") }, singleLine = true, modifier = Modifier.fillMaxWidth()
             )
