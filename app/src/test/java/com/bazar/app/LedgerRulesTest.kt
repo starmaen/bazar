@@ -144,7 +144,7 @@ class LedgerRulesTest {
         val t = computeTotals(InvType.SALE, InvMode.COMMISSION, listOf(1000.0), 50.0, 0.0, 0.0, 0.0)
         val cs = commissionSettlement(t, true, 0.0, 300.0, 200.0)
         assertEquals(800.0, cs.toBox, 0.001)       // 200 دفعها التاجر للمزارع مباشرة
-        assertEquals(150.0, cs.farmerRemaining, 0.001)
+        assertEquals(450.0, cs.farmerRemaining, 0.001) // 950 صافي - 300 نقداً - 200 مباشرة
         assertEquals(0.0, cs.buyerRemaining, 0.001)
     }
 
