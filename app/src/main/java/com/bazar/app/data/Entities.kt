@@ -49,6 +49,7 @@ object RefType {
     const val OPENING = "OPENING"
     const val CLOSING = "CLOSING"
     const val ROLLOVER = "ROLLOVER"
+    const val VOUCHER = "VOUCHER"
 }
 
 object StockType {
@@ -61,6 +62,7 @@ object StockType {
 object AccCode {
     const val CASH = "1000"
     const val INVENTORY = "1010"
+    const val BANK = "1020" // المصرف: الحوالات والشيكات
     const val OPENING_EQ = "3000"
     const val RETAINED = "3100"
     const val SALES = "4000"
@@ -326,3 +328,51 @@ data class Settlement(
     val net: Double,            // صافي المستحق للمزارع من هذه الدفعة
     val supplierBalance: Double // رصيد المزارع الدائن كله (ما علينا له)
 )
+
+// ---------- سندات القبض والدفع ----------
+object VoucherKind {
+    const val RECEIPT = "RECEIPT" // إيصال قبض (من زبون)
+    const val PAYMENT = "PAYMENT" // إيصال دفع (لمورد)
+}
+
+object VoucherMethod {
+    const val CASH = "CASH"         // نقداً بالصندوق
+    const val TRANSFER = "TRANSFER" // حوالة مالية
+    const val CHEQUE = "CHEQUE"     // شيك مصرفي
+}
+
+object VoucherParty {
+    const val CUSTOMER = "CUSTOMER"
+    const val SUPPLIER = "SUPPLIER"
+}
+
+@Entity(tableName = "vouchers")
+data class Voucher(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val number: String = "",
+    val kind: String,
+    val date: Long,
+    val partyType: String,
+    val partyId: Long,
+    val partyName: String = "",
+    val amount: Double,
+    val method: String = VoucherMethod.CASH,
+    val docNumber: String = "",   // رقم الحوالة أو الشيك
+    val docDate: Long = 0,        // تاريخ الوثيقة
+    val personName: String = "",  // اسم الدافع أو القابض
+    val invoiceId: Long = 0,      // فاتورة مرتبطة (اختياري)
+    val note: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/** ربط السند بالدفعات (الأقساط) التي سدّدها، ليمكن عكسها عند حذف السند. */
+@Entity(tableName = "voucher_allocs")
+data class VoucherAlloc(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val voucherId: Long,
+    val paymentId: Long
+)
+
+data class OpenInvoice(val invoice: Invoice, val remaining: Double)
+
+data class LedgerBook(val opening: Double, val lines: List<StatementLine>, val closing: Double)

@@ -6,6 +6,7 @@ import com.bazar.app.util.computeTotals
 import com.bazar.app.util.fmtQty
 import com.bazar.app.util.isCommissionSale
 import com.bazar.app.util.isConsignmentReceipt
+import com.bazar.app.util.voucherMethodLabel
 import com.bazar.app.util.endOfYear
 import com.bazar.app.util.round2
 import com.bazar.app.util.startOfNextYear
@@ -28,6 +29,7 @@ class Repository(val db: AppDatabase) {
     private val accountDao = db.accountDao()
     private val entryDao = db.entryDao()
     private val consDao = db.consignmentDao()
+    private val voucherDao = db.voucherDao()
 
     private fun dr(accountId: Long, amount: Double, note: String = "") =
         EntryLine(accountId = accountId, debit = amount, note = note)
@@ -46,6 +48,7 @@ class Repository(val db: AppDatabase) {
         val defs = listOf(
             Account(code = AccCode.CASH, name = "الصندوق", type = AccType.ASSET, isSystem = true),
             Account(code = AccCode.INVENTORY, name = "المخزون (بضاعة)", type = AccType.ASSET, isSystem = true),
+            Account(code = AccCode.BANK, name = "المصرف (حوالات وشيكات)", type = AccType.ASSET, isSystem = true),
             Account(code = AccCode.OPENING_EQ, name = "أرصدة أول المدة", type = AccType.EQUITY, isSystem = true),
             Account(code = AccCode.RETAINED, name = "الأرباح المحتجزة", type = AccType.EQUITY, isSystem = true),
             Account(code = AccCode.SALES, name = "إيرادات المبيعات", type = AccType.REVENUE, isSystem = true),
@@ -387,6 +390,12 @@ class Repository(val db: AppDatabase) {
     suspend fun deleteInvoice(id: Long) = mutex.withLock {
         db.withTransaction {
             val inv = invoiceDao.getById(id) ?: return@withTransaction
+            val linked = voucherDao.ofInvoice(id)
+            if (linked.isNotEmpty()) {
+                throw AccException(
+                    "على هذه الفاتورة ${linked.size} إيصال (${linked.joinToString("، ") { it.number }}). احذف الإيصالات من شاشة الصندوق أولاً"
+                )
+            }
             if (isConsignmentReceipt(inv.type, inv.mode)) {
                 val lot = consDao.lotByReceipt(id)
                 if (lot != null) {
@@ -566,80 +575,132 @@ class Repository(val db: AppDatabase) {
         )
     }
 
-    /** دفعة نقدية للمورد/المزارع من الصندوق (تخفض ما علينا له). */
-    suspend fun paySupplier(supplierId: Long, amount: Double, date: Long, note: String): String? = mutex.withLock {
+    // ---------------- Vouchers: إيصالات القبض والدفع ----------------
+    // التسديد الآجل (بيع أو شراء) يتم بإيصال فيه التاريخ وطريقة الدفع (نقد/حوالة/شيك) ورقم الوثيقة وتاريخها
+    // واسم الدافع أو القابض، ويُرحَّل إلى الحسابات كالفاتورة (قيد: الصندوق أو المصرف مقابل حساب الطرف).
+    private suspend fun nextVoucherNumber(kind: String, year: Int): String {
+        val prefix = (if (kind == VoucherKind.RECEIPT) "ق" else "د") + "-$year-"
+        val maxUsed = voucherDao.numbersByPrefix(prefix).maxOfOrNull { it.removePrefix(prefix).toIntOrNull() ?: 0 } ?: 0
+        return prefix + (maxUsed + 1).toString().padStart(3, '0')
+    }
+
+    /** فواتير الطرف التي ما زال عليها مبلغ غير مسدد. */
+    suspend fun openInvoicesOf(kind: String, partyId: Long): List<OpenInvoice> {
+        val invs = if (kind == VoucherKind.RECEIPT) invoiceDao.salesOfCustomer(partyId) else invoiceDao.purchasesOfSupplier(partyId)
+        return invs.mapNotNull { inv ->
+            val rem = round2(paymentDao.getByInvoice(inv.id).filter { !it.paid }.sumOf { it.amount })
+            if (rem > 0) OpenInvoice(inv, rem) else null
+        }
+    }
+
+    /** رصيد الطرف: موجب = مستحق (للزبون: ما عليه لنا، للمورد: ما علينا له). */
+    suspend fun partyBalance(kind: String, partyId: Long): Double {
+        return if (kind == VoucherKind.RECEIPT) {
+            val c = customerDao.getById(partyId) ?: return 0.0
+            round2(entryDao.accountBalance(c.accountId))
+        } else {
+            val sup = supplierDao.getById(partyId) ?: return 0.0
+            round2(-entryDao.accountBalance(sup.accountId))
+        }
+    }
+
+    suspend fun createVoucher(draft: Voucher, preferPaymentId: Long = 0): String? = mutex.withLock {
         db.withTransaction {
+            val receipt = draft.kind == VoucherKind.RECEIPT
+            if (!receipt && draft.kind != VoucherKind.PAYMENT) return@withTransaction "نوع الإيصال غير صالح"
+            val amount = round2(draft.amount)
             if (amount <= 0) return@withTransaction "أدخل مبلغاً صحيحاً"
-            val sup = supplierDao.getById(supplierId) ?: return@withTransaction "المورد غير موجود"
-            val desc = "دفعة للمورد ${sup.name}" + if (note.isNotBlank()) " - ${note.trim()}" else ""
-            postEntry(date, desc, RefType.MANUAL, 0, listOf(dr(sup.accountId, amount, desc), cr(accId(AccCode.CASH), amount, desc)))
-            null
-        }
-    }
-
-    // ---------------- Payments ----------------
-    suspend fun payPayment(paymentId: Long, date: Long = System.currentTimeMillis()): String? = mutex.withLock {
-        db.withTransaction {
-            val p = paymentDao.getById(paymentId) ?: return@withTransaction "الدفعة غير موجودة"
-            if (p.paid) return@withTransaction "الدفعة مسددة مسبقاً"
-            val inv = invoiceDao.getById(p.invoiceId) ?: return@withTransaction "الفاتورة غير موجودة"
-            checkPaymentParty(inv)?.let { return@withTransaction it }
-            postPaymentEntry(inv, p.amount, date, p.id, "تسديد دفعة فاتورة ${inv.number}")
-            paymentDao.update(p.copy(paid = true, paidDate = date))
-            null
-        }
-    }
-
-    suspend fun payPartial(invoiceId: Long, amount: Double, date: Long = System.currentTimeMillis()): String? =
-        mutex.withLock {
-            db.withTransaction {
-                val inv = invoiceDao.getById(invoiceId) ?: return@withTransaction "الفاتورة غير موجودة"
-                if (amount <= 0) return@withTransaction "أدخل مبلغاً صحيحاً"
-                val unpaid = paymentDao.getByInvoice(invoiceId).filter { !it.paid }
-                val remaining = round2(unpaid.sumOf { it.amount })
-                if (amount > remaining) return@withTransaction "المبلغ أكبر من المتبقي ($remaining)"
-                val check = checkPaymentParty(inv)
-                if (check != null) return@withTransaction check
-                val payId = paymentDao.insert(
-                    Payment(
-                        invoiceId = invoiceId, dueDate = date, amount = round2(amount), paid = true,
-                        paidDate = date, note = "دفعة"
-                    )
-                )
-                postPaymentEntry(inv, amount, date, payId, "دفعة على فاتورة ${inv.number}")
-                var left = round2(amount)
-                for (u in unpaid) {
-                    if (left <= 0) break
-                    val take = minOf(left, u.amount)
-                    val newAmt = round2(u.amount - take)
-                    left = round2(left - take)
-                    if (newAmt <= 0) paymentDao.deleteById(u.id) else paymentDao.update(u.copy(amount = newAmt))
-                }
-                null
+            if (draft.method != VoucherMethod.CASH && draft.method != VoucherMethod.TRANSFER && draft.method != VoucherMethod.CHEQUE)
+                return@withTransaction "طريقة الدفع غير صالحة"
+            if (draft.method != VoucherMethod.CASH && draft.docNumber.isBlank()) {
+                return@withTransaction if (draft.method == VoucherMethod.CHEQUE) "أدخل رقم الشيك" else "أدخل رقم الحوالة"
             }
-        }
+            if (draft.personName.isBlank()) return@withTransaction if (receipt) "أدخل اسم الدافع" else "أدخل اسم القابض"
+            val partyAccount: Long
+            val partyName: String
+            if (receipt) {
+                val c = customerDao.getById(draft.partyId) ?: return@withTransaction "اختر الزبون"
+                partyAccount = c.accountId; partyName = c.name
+            } else {
+                val sup = supplierDao.getById(draft.partyId) ?: return@withTransaction "اختر المورد"
+                partyAccount = sup.accountId; partyName = sup.name
+            }
 
-    private suspend fun checkPaymentParty(inv: Invoice): String? {
-        return if (inv.type == InvType.SALE) {
-            if (inv.customerId?.let { customerDao.getById(it) } == null) "الفاتورة بلا زبون مرتبط" else null
-        } else {
-            if (inv.supplierId?.let { supplierDao.getById(it) } == null) "الفاتورة بلا مورد مرتبط" else null
+            var unpaid: List<Payment> = emptyList()
+            if (draft.invoiceId > 0) {
+                val inv = invoiceDao.getById(draft.invoiceId) ?: return@withTransaction "الفاتورة غير موجودة"
+                val ok = if (receipt) inv.type == InvType.SALE && inv.customerId == draft.partyId
+                else inv.type == InvType.PURCHASE && inv.supplierId == draft.partyId
+                if (!ok) return@withTransaction "الفاتورة لا تخص هذا الطرف"
+                unpaid = paymentDao.getByInvoice(inv.id).filter { !it.paid }
+                    .sortedWith(compareBy({ if (it.id == preferPaymentId) 0 else 1 }, { it.dueDate }, { it.id }))
+                val remaining = round2(unpaid.sumOf { it.amount })
+                if (amount > remaining + 0.005) return@withTransaction "المبلغ أكبر من المتبقي على الفاتورة (${fmtQty(remaining)})"
+            }
+
+            val number = nextVoucherNumber(draft.kind, yearOf(draft.date))
+            val v = draft.copy(
+                id = 0, number = number, amount = amount, partyName = partyName,
+                partyType = if (receipt) VoucherParty.CUSTOMER else VoucherParty.SUPPLIER,
+                docDate = if (draft.method == VoucherMethod.CASH) 0 else draft.docDate,
+                personName = draft.personName.trim(), docNumber = draft.docNumber.trim(), note = draft.note.trim(),
+                createdAt = System.currentTimeMillis()
+            )
+            val vid = voucherDao.insert(v)
+
+            val moneyAccount = accId(if (v.method == VoucherMethod.CASH) AccCode.CASH else AccCode.BANK)
+            val how = voucherMethodLabel(v.method) + if (v.docNumber.isNotBlank()) " رقم ${v.docNumber}" else ""
+            val desc = if (receipt) "إيصال قبض ${v.number} من ${v.personName} (حساب $partyName) - $how"
+            else "إيصال دفع ${v.number} إلى ${v.personName} (حساب $partyName) - $how"
+            val lines = LedgerRules.voucher(receipt, moneyAccount, partyAccount, amount, desc)
+            postEntry(v.date, desc, RefType.VOUCHER, vid, lines)
+
+            // تسديد الدفعات المستحقة على الفاتورة المرتبطة (الأقدم أولاً، أو الدفعة المطلوبة أولاً)
+            var left = amount
+            for (u in unpaid) {
+                if (left <= 0.0049) break
+                val take = minOf(left, u.amount)
+                left = round2(left - take)
+                if (take >= u.amount - 0.0049) {
+                    paymentDao.update(u.copy(paid = true, paidDate = v.date))
+                    voucherDao.insertAlloc(VoucherAlloc(voucherId = vid, paymentId = u.id))
+                } else {
+                    paymentDao.update(u.copy(amount = round2(u.amount - take)))
+                    val pid = paymentDao.insert(
+                        Payment(invoiceId = u.invoiceId, dueDate = u.dueDate, amount = round2(take), paid = true, paidDate = v.date, note = "دفعة جزئية - ${v.number}")
+                    )
+                    voucherDao.insertAlloc(VoucherAlloc(voucherId = vid, paymentId = pid))
+                }
+            }
+            null
         }
     }
 
-    private suspend fun postPaymentEntry(inv: Invoice, amount: Double, date: Long, paymentId: Long, desc: String) {
-        val cash = accId(AccCode.CASH)
-        val lines: List<EntryLine>
-        if (inv.type == InvType.SALE) {
-            val cust = inv.customerId?.let { customerDao.getById(it) }
-                ?: throw AccException("الفاتورة بلا زبون مرتبط")
-            lines = listOf(dr(cash, amount), cr(cust.accountId, amount))
-        } else {
-            val sup = inv.supplierId?.let { supplierDao.getById(it) }
-                ?: throw AccException("الفاتورة بلا مورد مرتبط")
-            lines = listOf(dr(sup.accountId, amount), cr(cash, amount))
+    /** حذف إيصال: يُعكس قيده وتعود الدفعات التي سدّدها غير مسددة. */
+    suspend fun deleteVoucher(id: Long): String? = mutex.withLock {
+        db.withTransaction {
+            voucherDao.getById(id) ?: return@withTransaction null
+            entryDao.deleteLinesByRef(RefType.VOUCHER, id)
+            entryDao.deleteEntriesByRef(RefType.VOUCHER, id)
+            for (a in voucherDao.allocs(id)) {
+                paymentDao.getById(a.paymentId)?.let { paymentDao.update(it.copy(paid = false, paidDate = null)) }
+            }
+            voucherDao.deleteAllocs(id)
+            voucherDao.delete(id)
+            null
         }
-        postEntry(date, desc, RefType.PAYMENT, paymentId, lines)
+    }
+
+    // ---------------- Cash book (دفتر الصندوق / اليومية) ----------------
+    suspend fun bankAccountId(): Long = accId(AccCode.BANK)
+
+    /** كشف حساب (الصندوق أو المصرف) لفترة: رصيد أول الفترة + الحركات + رصيد آخر الفترة. */
+    suspend fun ledgerBook(accountId: Long, from: Long, to: Long): LedgerBook {
+        val opening = if (from <= 0) 0.0 else
+            entryDao.balancesUpTo(from - 1).firstOrNull { it.accountId == accountId }?.let { round2(it.debit - it.credit) } ?: 0.0
+        val lines = entryDao.statement(accountId, from, to).filter { it.refType != RefType.ROLLOVER }
+        val closing = round2(opening + lines.sumOf { it.debit - it.credit })
+        return LedgerBook(opening, lines, closing)
     }
 
     // ---------------- Manual entries ----------------

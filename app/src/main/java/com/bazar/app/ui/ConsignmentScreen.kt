@@ -100,7 +100,7 @@ fun ConsignmentScreen(nav: NavHostController) {
     }
 }
 
-private enum class DialogKind { RETURN, SPOIL, PAY }
+private enum class DialogKind { RETURN, SPOIL }
 
 @Composable
 fun ConsignmentDetailScreen(nav: NavHostController, lotId: Long) {
@@ -207,9 +207,9 @@ fun ConsignmentDetailScreen(nav: NavHostController, lotId: Long) {
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("مشاركة كشف الحساب") }
                 OutlinedButton(
-                    onClick = { dialog = DialogKind.PAY to null },
+                    onClick = { nav.navigate("voucher_edit?kind=PAYMENT&supplierId=${l.supplierId}") },
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("تسجيل دفعة للمزارع من الصندوق") }
+                ) { Text("إيصال دفع للمزارع") }
                 if (open) {
                     Button(onClick = { confirmSettle = true }, modifier = Modifier.fillMaxWidth()) {
                         Text("تصفية الدفعة وإصدار الفاتورة النهائية")
@@ -259,14 +259,13 @@ fun ConsignmentDetailScreen(nav: NavHostController, lotId: Long) {
         val title = when (kind) {
             DialogKind.RETURN -> "مرتجع - ${line?.itemName ?: ""}"
             DialogKind.SPOIL -> "تالف - ${line?.itemName ?: ""}"
-            DialogKind.PAY -> "دفعة للمزارع"
         }
         AlertDialog(
             onDismissRequest = { dialog = null },
             title = { Text(title) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AppTextField(qty, { qty = it }, if (kind == DialogKind.PAY) "المبلغ" else "الكمية (كغ)", numeric = true)
+                    AppTextField(qty, { qty = it }, "الكمية (كغ)", numeric = true)
                     AppTextField(note, { note = it }, "ملاحظة (اختياري)")
                     if (line != null) {
                         Text("المتبقي: ${fmtQty(line.remaining())} كغ", style = MaterialTheme.typography.labelMedium)
@@ -281,7 +280,6 @@ fun ConsignmentDetailScreen(nav: NavHostController, lotId: Long) {
                         val err = when (kind) {
                             DialogKind.RETURN -> repo.recordConsignmentLoss(line!!.lineId, ConsEvent.RETURN, parseNum(qty), note, now)
                             DialogKind.SPOIL -> repo.recordConsignmentLoss(line!!.lineId, ConsEvent.SPOIL, parseNum(qty), note, now)
-                            DialogKind.PAY -> repo.paySupplier(lot?.supplierId ?: 0L, parseNum(qty), now, note)
                         }
                         if (err != null) error = err else {
                             Toast.makeText(ctx, "تم التسجيل", Toast.LENGTH_SHORT).show()

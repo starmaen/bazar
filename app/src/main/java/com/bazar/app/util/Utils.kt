@@ -5,6 +5,8 @@ import com.bazar.app.data.InvType
 import com.bazar.app.data.PayMethod
 import com.bazar.app.data.PartyCat
 import com.bazar.app.data.RefType
+import com.bazar.app.data.VoucherKind
+import com.bazar.app.data.VoucherMethod
 import java.text.SimpleDateFormat
 import java.time.LocalDate
 import java.time.ZoneId
@@ -86,8 +88,18 @@ fun refLabel(r: String): String = when (r) {
     RefType.OPENING -> "أول المدة"
     RefType.CLOSING -> "إقفال"
     RefType.ROLLOVER -> "ترحيل"
+    RefType.VOUCHER -> "إيصال"
     else -> r
 }
 
 val CUSTOMER_CATS = listOf(PartyCat.CONSUMER, PartyCat.WHOLESALE_BUYER, PartyCat.RETAIL_BUYER)
 val SUPPLIER_CATS = listOf(PartyCat.SUPPLIER_WHOLESALE, PartyCat.SUPPLIER_COMM_FARMER, PartyCat.SUPPLIER_COMM_MERCHANT)
+
+fun voucherKindLabel(k: String): String = if (k == VoucherKind.RECEIPT) "إيصال قبض" else "إيصال دفع"
+
+fun voucherMethodLabel(m: String): String = when (m) {
+    VoucherMethod.CASH -> "نقداً (بالصندوق)"
+    VoucherMethod.TRANSFER -> "حوالة مالية"
+    VoucherMethod.CHEQUE -> "شيك مصرفي"
+    else -> m
+}

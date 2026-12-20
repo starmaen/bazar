@@ -48,6 +48,7 @@ import com.bazar.app.util.modeLabel
 import com.bazar.app.util.parseNum
 import com.bazar.app.util.round2
 import com.bazar.app.util.typeLabel
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
@@ -98,6 +99,7 @@ fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long, in
     val suppliers by remember { repo.db.supplierDao().observeAll() }.collectAsState(initial = emptyList())
     val warehouses by remember { repo.db.warehouseDao().observeAll() }.collectAsState(initial = emptyList())
     val cur = settings?.currency ?: ""
+    val allItems by remember { repo.db.itemDao().observeAll() }.collectAsState(initial = emptyList())
 
     var date by remember { mutableStateOf(System.currentTimeMillis()) }
     var mode by remember { mutableStateOf(normalizeMode(type, initialMode)) }
@@ -163,6 +165,26 @@ fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long, in
     val itemTotals = items.map { round2(parseNum(it.weight) * parseNum(it.price)) }
     val isCommission = isCommissionSale(type, mode)
     val isReceipt = isConsignmentReceipt(type, mode)
+    val stockRows by remember(warehouseId) { repo.db.stockDao().observeRows(warehouseId) }.collectAsState(initial = emptyList())
+    val supplierLines by remember(supplierId) {
+        supplierId?.let { repo.db.consignmentDao().observeOpenLinesOfSupplier(it) } ?: flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    // الأصناف تُختار من قائمة المواد المسجلة في المستودعات (لا كتابة يدوية)
+    val itemOptions: List<Pair<String, String>> = when {
+        isCommission -> supplierLines.groupBy { it.itemName }
+            .map { (n, ls) -> n to ls.sumOf { it.remaining() } }
+            .filter { it.second > 0 }
+            .map { it.first to "متاح ${fmtQty(it.second)} كغ" }
+        type == InvType.SALE -> stockRows.filter { it.qty > 0 }.map { it.name to "متاح ${fmtQty(it.qty)} كغ" }
+        else -> allItems.map { it.name to "" }
+    }
+    val pickerHint = when {
+        itemOptions.isNotEmpty() -> ""
+        isCommission && supplierId == null -> "اختر المزارع أولاً لتظهر المواد المتاحة من أمانته"
+        isCommission -> "لا توجد كميات أمانة متاحة لهذا المزارع. سجّل استلام أمانة له أولاً"
+        type == InvType.SALE -> "لا توجد مواد برصيد في هذا المستودع. أضف المواد وسجّل شراءً لها من «المستودعات»"
+        else -> "لا توجد مواد مسجلة. أضفها أولاً من «المستودعات ← إضافة صنف»"
+    }
     val autoCommission = round2(round2(itemTotals.sum()) * parseNum(commissionRate) / 100.0)
     val commissionInput = if (commissionManual) parseNum(commissionAmount) else autoCommission
     val totals = computeTotals(
@@ -293,6 +315,14 @@ fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long, in
         }
 
         SectionCard(title = "أصناف الفاتورة") {
+            if (pickerHint.isNotEmpty()) {
+                Text(pickerHint, style = MaterialTheme.typography.labelMedium, color = RedAccent)
+                if (!isCommission) {
+                    OutlinedButton(onClick = { nav.navigate("inventory") }, modifier = Modifier.fillMaxWidth()) {
+                        Text("فتح المستودعات لإضافة المواد")
+                    }
+                }
+            }
             items.forEachIndexed { idx, draft ->
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -302,10 +332,13 @@ fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long, in
                             color = GreenPrimary,
                             modifier = Modifier.width(24.dp)
                         )
-                        AppTextField(
-                            draft.name,
-                            { v -> items[idx] = draft.copy(name = v) },
-                            "اسم الصنف",
+                        DropdownField<Pair<String, String>>(
+                            label = "اختر المادة",
+                            selected = itemOptions.firstOrNull { it.first == draft.name }
+                                ?: if (draft.name.isBlank()) null else (draft.name to ""),
+                            options = itemOptions,
+                            labelOf = { if (it.second.isBlank()) it.first else "${it.first} — ${it.second}" },
+                            onSelect = { items[idx] = draft.copy(name = it.first) },
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(onClick = {

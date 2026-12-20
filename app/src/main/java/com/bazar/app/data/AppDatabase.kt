@@ -12,9 +12,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         Settings::class, Customer::class, Supplier::class, Warehouse::class, Item::class,
         Stock::class, StockMovement::class, Invoice::class, InvoiceItem::class, Payment::class,
         Account::class, Entry::class, EntryLine::class,
-        ConsignmentLot::class, ConsignmentLine::class, ConsignmentEvent::class
+        ConsignmentLot::class, ConsignmentLine::class, ConsignmentEvent::class,
+        Voucher::class, VoucherAlloc::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -30,6 +31,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun accountDao(): AccountDao
     abstract fun entryDao(): EntryDao
     abstract fun consignmentDao(): ConsignmentDao
+    abstract fun voucherDao(): VoucherDao
 
     companion object {
         const val DB_NAME = "bazar.db"
@@ -58,6 +60,22 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `vouchers` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`number` TEXT NOT NULL, `kind` TEXT NOT NULL, `date` INTEGER NOT NULL, `partyType` TEXT NOT NULL, " +
+                        "`partyId` INTEGER NOT NULL, `partyName` TEXT NOT NULL, `amount` REAL NOT NULL, `method` TEXT NOT NULL, " +
+                        "`docNumber` TEXT NOT NULL, `docDate` INTEGER NOT NULL, `personName` TEXT NOT NULL, " +
+                        "`invoiceId` INTEGER NOT NULL, `note` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `voucher_allocs` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`voucherId` INTEGER NOT NULL, `paymentId` INTEGER NOT NULL)"
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -65,7 +83,7 @@ abstract class AppDatabase : RoomDatabase() {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext, AppDatabase::class.java, DB_NAME
-                ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
             }
         }
 

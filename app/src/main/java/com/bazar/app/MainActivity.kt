@@ -56,6 +56,9 @@ import androidx.navigation.navArgument
 import androidx.compose.material.icons.filled.LocalShipping
 import com.bazar.app.ui.ConsignmentDetailScreen
 import com.bazar.app.ui.ConsignmentScreen
+import com.bazar.app.ui.CashBookScreen
+import com.bazar.app.ui.VoucherEditorScreen
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import com.bazar.app.data.InvType
 import com.bazar.app.ui.AccountingScreen
 import com.bazar.app.ui.BazarTheme
@@ -106,6 +109,27 @@ fun AppNav() {
             InvoiceEditorScreen(nav, type, copyFrom, mode)
         }
         composable("consignment") { ConsignmentScreen(nav) }
+        composable("cashbook") { CashBookScreen(nav) }
+        composable(
+            "voucher_edit?kind={kind}&invoiceId={invoiceId}&paymentId={paymentId}&customerId={customerId}&supplierId={supplierId}",
+            arguments = listOf(
+                navArgument("kind") { type = NavType.StringType; defaultValue = "RECEIPT" },
+                navArgument("invoiceId") { type = NavType.StringType; defaultValue = "0" },
+                navArgument("paymentId") { type = NavType.StringType; defaultValue = "0" },
+                navArgument("customerId") { type = NavType.StringType; defaultValue = "0" },
+                navArgument("supplierId") { type = NavType.StringType; defaultValue = "0" }
+            )
+        ) { entry ->
+            val a = entry.arguments
+            VoucherEditorScreen(
+                nav,
+                a?.getString("kind") ?: "RECEIPT",
+                a?.getString("invoiceId")?.toLongOrNull() ?: 0L,
+                a?.getString("paymentId")?.toLongOrNull() ?: 0L,
+                a?.getString("customerId")?.toLongOrNull() ?: 0L,
+                a?.getString("supplierId")?.toLongOrNull() ?: 0L
+            )
+        }
         composable(
             "consignment/{lotId}",
             arguments = listOf(navArgument("lotId") { type = NavType.LongType })
@@ -232,10 +256,12 @@ fun HomeScreen(nav: NavHostController) {
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                HomeTile("الصندوق والإيصالات", "اليومية وقبض ودفع", Icons.Filled.AccountBalanceWallet, MaterialTheme.colorScheme.primary, Modifier.weight(1f)) {
+                    nav.navigate("cashbook")
+                }
                 HomeTile("الإعدادات", "بيانات المركز والنسخ الاحتياطي", Icons.Filled.Settings, MaterialTheme.colorScheme.tertiary, Modifier.weight(1f)) {
                     nav.navigate("settings")
                 }
-                Spacer(Modifier.weight(1f))
             }
             Spacer(Modifier.height(8.dp))
         }
