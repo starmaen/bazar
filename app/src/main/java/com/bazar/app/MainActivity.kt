@@ -122,8 +122,10 @@ fun AppNav() {
             InvoicesScreen(nav, type)
         }
         composable(
-            "invoice_edit?type={type}&copyFrom={copyFrom}&mode={mode}",
+            "invoice_edit?type={type}&copyFrom={copyFrom}&mode={mode}&supplierId={supplierId}&fill={fill}",
             arguments = listOf(
+                navArgument("supplierId") { type = NavType.StringType; defaultValue = "0" },
+                navArgument("fill") { type = NavType.StringType; defaultValue = "0" },
                 navArgument("type") { type = NavType.StringType; defaultValue = InvType.SALE },
                 navArgument("copyFrom") { type = NavType.StringType; defaultValue = "0" },
                 navArgument("mode") { type = NavType.StringType; defaultValue = "" }
@@ -132,7 +134,11 @@ fun AppNav() {
             val type = entry.arguments?.getString("type") ?: InvType.SALE
             val copyFrom = entry.arguments?.getString("copyFrom")?.toLongOrNull() ?: 0L
             val mode = entry.arguments?.getString("mode") ?: ""
-            InvoiceEditorScreen(nav, type, copyFrom, mode)
+            InvoiceEditorScreen(
+                nav, type, copyFrom, mode,
+                entry.arguments?.getString("supplierId")?.toLongOrNull() ?: 0L,
+                entry.arguments?.getString("fill") == "1"
+            )
         }
         composable("consignment") { ConsignmentScreen(nav) }
         composable("owner_login") {

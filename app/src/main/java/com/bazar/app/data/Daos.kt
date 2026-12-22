@@ -17,6 +17,15 @@ private const val LINE_SUMMARY_SELECT =
         "FROM consignment_lines l INNER JOIN consignment_lots t ON t.id = l.lotId " +
         "LEFT JOIN consignment_events e ON e.lineId = l.id "
 
+private const val LINE_VIEW_SELECT =
+    "SELECT l.id AS lineId, l.lotId AS lotId, l.itemName AS itemName, t.supplierId AS supplierId, " +
+        "t.supplierName AS supplierName, t.warehouseId AS warehouseId, t.date AS date, l.receivedQty AS received, " +
+        "COALESCE(SUM(CASE WHEN e.type = 'SALE' THEN e.qty END), 0) AS sold, " +
+        "COALESCE(SUM(CASE WHEN e.type = 'RETURN' THEN e.qty END), 0) AS returned, " +
+        "COALESCE(SUM(CASE WHEN e.type = 'SPOIL' THEN e.qty END), 0) AS spoiled " +
+        "FROM consignment_lines l INNER JOIN consignment_lots t ON t.id = l.lotId " +
+        "LEFT JOIN consignment_events e ON e.lineId = l.id "
+
 @Dao
 interface SettingsDao {
     @Query("SELECT * FROM settings WHERE id = 1")
@@ -420,6 +429,23 @@ interface ConsignmentDao {
     )
     fun observeOpenLinesOfSupplier(supplierId: Long): Flow<List<LineSummary>>
 
+    @Query(LINE_VIEW_SELECT + "WHERE t.status = 'OPEN' GROUP BY l.id ORDER BY t.supplierName, l.itemName")
+    fun observeLineViews(): Flow<List<ConsLineView>>
+
+    @Query(
+        "SELECT 'ENTRY' AS kind, t.date AS date, t.supplierId AS supplierId, t.supplierName AS supplierName, " +
+            "l.itemName AS itemName, l.receivedQty AS qty, t.id AS lotId, t.receiptInvoiceId AS invoiceId, " +
+            "'استلام أمانة' AS note, l.id AS sortId " +
+            "FROM consignment_lines l INNER JOIN consignment_lots t ON t.id = l.lotId " +
+            "UNION ALL " +
+            "SELECT e.type AS kind, e.date AS date, t.supplierId AS supplierId, t.supplierName AS supplierName, " +
+            "l.itemName AS itemName, e.qty AS qty, t.id AS lotId, e.invoiceId AS invoiceId, e.note AS note, e.id AS sortId " +
+            "FROM consignment_events e INNER JOIN consignment_lots t ON t.id = e.lotId " +
+            "INNER JOIN consignment_lines l ON l.id = e.lineId " +
+            "ORDER BY date DESC, sortId DESC"
+    )
+    fun observeMoves(): Flow<List<ConsMoveRow>>
+
     @Query("SELECT * FROM consignment_events WHERE lotId = :lotId ORDER BY date DESC, id DESC")
     fun observeEvents(lotId: Long): Flow<List<ConsignmentEvent>>
 
@@ -461,6 +487,9 @@ interface VoucherDao {
 
     @Query("SELECT * FROM vouchers ORDER BY date DESC, id DESC")
     fun observeAll(): Flow<List<Voucher>>
+
+    @Query("SELECT * FROM vouchers WHERE partyType = :partyType AND partyId = :partyId ORDER BY date DESC, id DESC")
+    fun observeOfParty(partyType: String, partyId: Long): Flow<List<Voucher>>
 
     @Query("SELECT * FROM vouchers WHERE id = :id")
     suspend fun getById(id: Long): Voucher?

@@ -52,6 +52,7 @@ fun InventoryScreen(nav: NavHostController) {
     val settings by remember { repo.db.settingsDao().observe() }.collectAsState(initial = null)
     val cur = settings?.currency ?: ""
 
+    var view by remember { mutableStateOf("STOCK") }
     var showAddItem by remember { mutableStateOf(false) }
     var editingItem by remember { mutableStateOf<Item?>(null) }
     var showAddWh by remember { mutableStateOf(false) }
@@ -91,56 +92,67 @@ fun InventoryScreen(nav: NavHostController) {
             }
         }
 
-        SectionCard(title = "أرصدة الأصناف - ${currentWh?.name ?: ""}") {
-            if (rows.isEmpty()) EmptyHint("لا توجد أصناف")
-            var totalValue = 0.0
-            rows.forEach { r -> totalValue += r.qty * r.cost }
-            rows.forEach { r ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(r.name, fontWeight = FontWeight.SemiBold)
+        ChipRow(
+            options = listOf("STOCK" to "مخزون المركز", "CONS" to "مخزون الأمانات", "MOVES" to "حركة الأمانات"),
+            selected = view,
+            onSelect = { view = it }
+        )
+        if (view == "CONS") {
+            ConsignmentStockSection(nav, currentWh?.id, currentWh?.name ?: "")
+        } else if (view == "MOVES") {
+            ConsignmentMovesSection()
+        } else {
+            SectionCard(title = "أرصدة الأصناف - ${currentWh?.name ?: ""}") {
+                if (rows.isEmpty()) EmptyHint("لا توجد أصناف")
+                var totalValue = 0.0
+                rows.forEach { r -> totalValue += r.qty * r.cost }
+                rows.forEach { r ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(r.name, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "الرصيد: ${fmtQty(r.qty)} كغ   |   التكلفة: ${fmtMoney(r.cost)} $cur",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (r.qty < 0) RedAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = {
+                            editingItem = Item(id = r.itemId, name = r.name, cost = r.cost)
+                            showAddItem = true
+                        }) { Icon(Icons.Filled.Edit, contentDescription = "تعديل", tint = GreenPrimary) }
+                        IconButton(onClick = {
+                            deletingItem = Item(id = r.itemId, name = r.name, cost = r.cost)
+                        }) { Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = RedAccent) }
+                    }
+                }
+                if (rows.isNotEmpty()) {
+                    KvRow("قيمة المخزون في هذا المستودع", "${fmtMoney(totalValue)} $cur", bold = true, valueColor = GreenPrimary)
+                }
+            }
+
+            SectionCard(title = "آخر حركات المخزون") {
+                if (movements.isEmpty()) EmptyHint("لا توجد حركات")
+                movements.take(60).forEach { m ->
+                    val whName = warehouses.firstOrNull { it.id == m.warehouseId }?.name ?: ""
+                    val typeLabel = when (m.type) {
+                        StockType.IN -> "وارد"
+                        StockType.OUT -> "صادر"
+                        StockType.TRANSFER_IN -> "تحويل وارد"
+                        StockType.TRANSFER_OUT -> "تحويل صادر"
+                        else -> m.type
+                    }
+                    val color = if (m.type == StockType.IN || m.type == StockType.TRANSFER_IN) GreenPrimary else RedAccent
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("${m.itemName} - $whName", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                         Text(
-                            "الرصيد: ${fmtQty(r.qty)} كغ   |   التكلفة: ${fmtMoney(r.cost)} $cur",
+                            "$typeLabel ${fmtQty(m.qty)} كغ",
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (r.qty < 0) RedAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = color,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
-                    IconButton(onClick = {
-                        editingItem = Item(id = r.itemId, name = r.name, cost = r.cost)
-                        showAddItem = true
-                    }) { Icon(Icons.Filled.Edit, contentDescription = "تعديل", tint = GreenPrimary) }
-                    IconButton(onClick = {
-                        deletingItem = Item(id = r.itemId, name = r.name, cost = r.cost)
-                    }) { Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = RedAccent) }
+                    Text("${fmtDate(m.date)} ${if (m.note.isNotBlank()) " - ${m.note}" else ""}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
                 }
-            }
-            if (rows.isNotEmpty()) {
-                KvRow("قيمة المخزون في هذا المستودع", "${fmtMoney(totalValue)} $cur", bold = true, valueColor = GreenPrimary)
-            }
-        }
-
-        SectionCard(title = "آخر حركات المخزون") {
-            if (movements.isEmpty()) EmptyHint("لا توجد حركات")
-            movements.take(60).forEach { m ->
-                val whName = warehouses.firstOrNull { it.id == m.warehouseId }?.name ?: ""
-                val typeLabel = when (m.type) {
-                    StockType.IN -> "وارد"
-                    StockType.OUT -> "صادر"
-                    StockType.TRANSFER_IN -> "تحويل وارد"
-                    StockType.TRANSFER_OUT -> "تحويل صادر"
-                    else -> m.type
-                }
-                val color = if (m.type == StockType.IN || m.type == StockType.TRANSFER_IN) GreenPrimary else RedAccent
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("${m.itemName} - $whName", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                    Text(
-                        "$typeLabel ${fmtQty(m.qty)} كغ",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = color,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                Text("${fmtDate(m.date)} ${if (m.note.isNotBlank()) " - ${m.note}" else ""}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
             }
         }
     }
