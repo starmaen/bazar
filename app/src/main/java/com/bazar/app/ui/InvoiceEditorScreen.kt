@@ -90,7 +90,10 @@ private fun normalizeMode(type: String, mode: String): String = when {
 }
 
 @Composable
-fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long, initialMode: String = "") {
+fun InvoiceEditorScreen(
+    nav: NavHostController, type: String, copyFrom: Long, initialMode: String = "",
+    initialSupplierId: Long = 0L, fillFromConsignment: Boolean = false
+) {
     val repo = rememberRepo()
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -105,7 +108,8 @@ fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long, in
     var mode by remember { mutableStateOf(normalizeMode(type, initialMode)) }
     var warehouseId by remember { mutableStateOf(0L) }
     var customerId by remember { mutableStateOf<Long?>(null) }
-    var supplierId by remember { mutableStateOf<Long?>(null) }
+    var supplierId by remember { mutableStateOf<Long?>(initialSupplierId.takeIf { it > 0 }) }
+    var filledFromConsignment by remember { mutableStateOf(false) }
     var commissionRate by remember { mutableStateOf("") }
     var commissionAmount by remember { mutableStateOf("") }
     var commissionManual by remember { mutableStateOf(false) }
@@ -171,9 +175,37 @@ fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long, in
     val isReceipt = isConsignmentReceipt(type, mode)
     val stockRows by remember(warehouseId) { repo.db.stockDao().observeRows(warehouseId) }.collectAsState(initial = emptyList())
     // الأصناف تُختار من قائمة المواد المسجلة (لا كتابة يدوية). في بيع العمولة تظهر كل المواد ولو لم تكن في المستودع
+    // أمانة المزارع المختار (مخزون الأمانات): المادة والكمية المتاحة
+    val supplierLines by remember(supplierId) {
+        supplierId?.let { repo.db.consignmentDao().observeOpenLinesOfSupplier(it) } ?: kotlinx.coroutines.flow.flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    val consAvail: Map<String, Double> = supplierLines.groupBy { it.itemName }
+        .mapValues { e -> round2(e.value.sumOf { it.remaining() }) }
+        .filter { it.value > 0 }
     val itemOptions: List<Pair<String, String>> =
         if (type == InvType.SALE && !isCommission) stockRows.filter { it.qty > 0 }.map { it.name to "متاح ${fmtQty(it.qty)} كغ" }
+        else if (isCommission) consAvail.map { it.key to "أمانة المزارع: متاح ${fmtQty(it.value)} كغ" } +
+            allItems.map { it.name }.filter { it !in consAvail.keys }.map { it to "" }
         else allItems.map { it.name to "" }
+    fun plainQty(q: Double): String = if (q % 1.0 == 0.0) q.toLong().toString() else q.toString()
+    fun fillFromConsignment() {
+        items.clear()
+        consAvail.forEach { (n, q) -> items += ItemDraft(nextKey, n, plainQty(q)); nextKey++ }
+        if (items.isEmpty()) items += ItemDraft(nextKey).also { nextKey++ }
+    }
+    LaunchedEffect(consAvail, fillFromConsignment) {
+        if (fillFromConsignment && !filledFromConsignment && consAvail.isNotEmpty() && items.all { it.name.isBlank() }) {
+            fillFromConsignment()
+            filledFromConsignment = true
+        }
+    }
+    // كميات تزيد عن أمانة المزارع تُباع كبيع مباشر (سمسرة) ولا تُرفض
+    val overSale: List<Pair<String, Double>> = if (!isCommission) emptyList() else
+        items.map { it.name.trim() }.filter { it.isNotEmpty() && consAvail.containsKey(it) }.distinct().mapNotNull { n ->
+            val w = items.filter { it.name.trim() == n }.sumOf { parseNum(it.weight) }
+            val over = round2(w - (consAvail[n] ?: 0.0))
+            if (over > 0.0001) n to over else null
+        }
     val pickerHint = when {
         itemOptions.isNotEmpty() -> ""
         isCommission -> "لا توجد مواد مسجلة. أضفها أولاً من «المستودعات ← إضافة صنف»"
@@ -311,6 +343,21 @@ fun InvoiceEditorScreen(nav: NavHostController, type: String, copyFrom: Long, in
         }
 
         SectionCard(title = "أصناف الفاتورة") {
+            if (isCommission && consAvail.isNotEmpty()) {
+                Text(
+                    "أمانة المزارع المتاحة: " + consAvail.entries.joinToString("، ") { "${it.key} ${fmtQty(it.value)} كغ" },
+                    style = MaterialTheme.typography.labelMedium, color = GreenPrimary
+                )
+                OutlinedButton(onClick = { fillFromConsignment() }, modifier = Modifier.fillMaxWidth()) {
+                    Text("تعبئة الأصناف من أمانة المزارع")
+                }
+            }
+            overSale.forEach { (n, over) ->
+                Text(
+                    "«$n»: الكمية تزيد ${fmtQty(over)} كغ عن أمانة المزارع، وتُباع الزيادة كبيع مباشر",
+                    style = MaterialTheme.typography.labelMedium, color = RedAccent
+                )
+            }
             if (pickerHint.isNotEmpty()) {
                 Text(pickerHint, style = MaterialTheme.typography.labelMedium, color = RedAccent)
                 run {

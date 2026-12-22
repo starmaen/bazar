@@ -360,6 +360,9 @@ private fun StatementTab() {
             }, modifier = Modifier.fillMaxWidth()) { Text("مشاركة الكشف نصياً") }
         }
     }
+    if (!isCustomer && selectedSupplier != null) {
+        ConsignmentMovesSection(supplierId = selectedSupplier.id, title = "حركة أمانات ${selectedSupplier.name}")
+    }
 }
 
 @Composable

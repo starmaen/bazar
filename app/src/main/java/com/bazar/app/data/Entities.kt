@@ -378,3 +378,34 @@ data class VoucherAlloc(
 data class OpenInvoice(val invoice: Invoice, val remaining: Double)
 
 data class LedgerBook(val opening: Double, val lines: List<StatementLine>, val closing: Double)
+
+/** سطر أمانة مع المورد والمستودع (لعرض مخزون الأمانات). */
+data class ConsLineView(
+    val lineId: Long,
+    val lotId: Long,
+    val itemName: String,
+    val supplierId: Long,
+    val supplierName: String,
+    val warehouseId: Long,
+    val date: Long,
+    val received: Double,
+    val sold: Double,
+    val returned: Double,
+    val spoiled: Double
+) {
+    fun remaining(): Double = round2(received - sold - returned - spoiled)
+}
+
+/** حركة أمانة موحّدة: ENTRY دخول، SALE بيع، RETURN مرتجع، SPOIL تالف. */
+data class ConsMoveRow(
+    val kind: String,
+    val date: Long,
+    val supplierId: Long,
+    val supplierName: String,
+    val itemName: String,
+    val qty: Double,
+    val lotId: Long,
+    val invoiceId: Long,
+    val note: String,
+    val sortId: Long
+)

@@ -71,30 +71,55 @@ fun ConsignmentScreen(nav: NavHostController) {
     val repo = rememberRepo()
     val lots by remember { repo.db.consignmentDao().observeLots() }.collectAsState(initial = emptyList())
     val summaries by remember { repo.db.consignmentDao().observeAllLineSummaries() }.collectAsState(initial = emptyList())
+    val warehouses by remember { repo.db.warehouseDao().observeAll() }.collectAsState(initial = emptyList())
+    var tab by remember { mutableStateOf("LOTS") }
 
     ScreenScaffold(title = "الأمانات", onBack = { nav.popBackStack() }) {
-        Button(
-            onClick = { nav.navigate("invoice_edit?type=${InvType.PURCHASE}&copyFrom=0&mode=CONSIGNMENT") },
-            modifier = Modifier.fillMaxWidth()
-        ) { Text("+ استلام أمانة جديد") }
-
-        if (lots.isEmpty()) {
-            EmptyHint("لا توجد دفعات أمانة. سجّل استلام بضاعة من مزارع ثم بعها بفواتير عمولة.")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { nav.navigate("invoice_edit?type=${InvType.PURCHASE}&copyFrom=0&mode=CONSIGNMENT") },
+                modifier = Modifier.weight(1f)
+            ) { Text("+ استلام أمانة") }
+            Button(
+                onClick = { nav.navigate("invoice_edit?type=${InvType.SALE}&copyFrom=0&mode=COMMISSION") },
+                modifier = Modifier.weight(1f)
+            ) { Text("+ بيع من الأمانة") }
         }
-        lots.forEach { lot ->
-            val ls = summaries.filter { it.lotId == lot.id }
-            val open = lot.status == LotStatus.OPEN
-            SectionCard(modifier = Modifier.clickable { nav.navigate("consignment/${lot.id}") }) {
-                TitleWithBadge(
-                    lot.supplierName,
-                    if (open) "مفتوحة" else "مصفّاة",
-                    if (open) GoldAccent else GreenPrimary
-                )
-                KvRow("تاريخ الاستلام", fmtDate(lot.date))
-                KvRow("المستلم", "${fmtQty(ls.sumOf { it.received })} كغ")
-                KvRow("المباع", "${fmtQty(ls.sumOf { it.sold })} كغ")
-                KvRow("مرتجع + تالف", "${fmtQty(ls.sumOf { it.returned + it.spoiled })} كغ")
-                KvRow("المتبقي", "${fmtQty(ls.sumOf { it.remaining() })} كغ", bold = true, valueColor = GreenPrimary)
+        Text(
+            "البيع من الأمانة فاتورة عمولة: تُخصم الكمية من مخزون الأمانات تلقائياً ويُرحَّل القيد وحساب المزارع كأي فاتورة.",
+            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        ChipRow(
+            options = listOf("LOTS" to "الدفعات", "STOCK" to "مخزون الأمانات", "MOVES" to "الحركة"),
+            selected = tab,
+            onSelect = { tab = it }
+        )
+
+        when (tab) {
+            "STOCK" -> ConsignmentStockSection(nav, null)
+            "MOVES" -> ConsignmentMovesSection()
+            else -> {
+                if (lots.isEmpty()) {
+                    EmptyHint("لا توجد دفعات أمانة. سجّل استلام بضاعة من مزارع ثم بعها بفواتير عمولة.")
+                }
+                lots.forEach { lot ->
+                    val ls = summaries.filter { it.lotId == lot.id }
+                    val open = lot.status == LotStatus.OPEN
+                    SectionCard(modifier = Modifier.clickable { nav.navigate("consignment/${lot.id}") }) {
+                        TitleWithBadge(
+                            lot.supplierName,
+                            if (open) "مفتوحة" else "مصفّاة",
+                            if (open) GoldAccent else GreenPrimary
+                        )
+                        KvRow("تاريخ الاستلام", fmtDate(lot.date))
+                        val wh = warehouses.firstOrNull { it.id == lot.warehouseId }?.name
+                        if (wh != null) KvRow("المستودع", wh)
+                        KvRow("المستلم", "${fmtQty(ls.sumOf { it.received })} كغ")
+                        KvRow("المباع", "${fmtQty(ls.sumOf { it.sold })} كغ")
+                        KvRow("مرتجع + تالف", "${fmtQty(ls.sumOf { it.returned + it.spoiled })} كغ")
+                        KvRow("المتبقي", "${fmtQty(ls.sumOf { it.remaining() })} كغ", bold = true, valueColor = GreenPrimary)
+                    }
+                }
             }
         }
     }
@@ -155,6 +180,12 @@ fun ConsignmentDetailScreen(nav: NavHostController, lotId: Long) {
             }
         }
 
+        if (open && lines.any { it.remaining() > 0 }) {
+            Button(
+                onClick = { nav.navigate("invoice_edit?type=SALE&copyFrom=0&mode=COMMISSION&supplierId=${l.supplierId}&fill=1") },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("بيع من هذه الأمانة (فاتورة عمولة)") }
+        }
         val nameOf = lines.associate { it.lineId to it.itemName }
         if (events.isNotEmpty()) {
             SectionCard(title = "سجل الحركات") {
@@ -186,6 +217,24 @@ fun ConsignmentDetailScreen(nav: NavHostController, lotId: Long) {
                     }
                 }
             }
+        }
+
+        val payments by remember(l.supplierId) {
+            repo.db.voucherDao().observeOfParty(com.bazar.app.data.VoucherParty.SUPPLIER, l.supplierId)
+        }.collectAsState(initial = emptyList())
+        SectionCard(title = "دفعات المزارع (إيصالات الدفع)") {
+            if (payments.isEmpty()) EmptyHint("لا توجد إيصالات دفع لهذا المزارع")
+            payments.filter { it.kind == com.bazar.app.data.VoucherKind.PAYMENT }.forEach { v ->
+                KvRow(
+                    "${fmtDate(v.date)} - ${v.number}",
+                    "${fmtMoney(v.amount)} $cur (${com.bazar.app.util.voucherMethodLabel(v.method)})"
+                )
+            }
+            KvRow(
+                "مجموع المدفوع بإيصالات",
+                "${fmtMoney(payments.filter { it.kind == com.bazar.app.data.VoucherKind.PAYMENT }.sumOf { it.amount })} $cur",
+                bold = true
+            )
         }
 
         settlement?.let { s ->
