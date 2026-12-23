@@ -55,7 +55,12 @@ suspend fun buildPrintData(repo: Repository, invoice: Invoice): PrintData {
     val settings = repo.settings()
     val items = repo.db.invoiceDao().items(invoice.id)
     val payments = repo.db.paymentDao().getByInvoice(invoice.id)
-    return PrintData(settings, invoice, items, payments)
+    val addr = when {
+        invoice.type == InvType.SALE || invoice.type == InvType.SALE_RETURN ->
+            invoice.customerId?.let { repo.db.customerDao().getById(it)?.address } ?: ""
+        else -> invoice.supplierId?.let { repo.db.supplierDao().getById(it)?.address } ?: ""
+    }
+    return PrintData(settings, invoice, items, payments, addr)
 }
 
 @Composable
@@ -73,7 +78,9 @@ fun InvoicesScreen(nav: NavHostController, type: String) {
 
     ScreenScaffold(title = "فواتير ${typeLabel(type)}", onBack = { nav.popBackStack() }) {
         Button(
-            onClick = { nav.navigate("invoice_edit?type=$type&copyFrom=0") },
+            onClick = {
+                nav.navigate(if (com.bazar.app.util.isAdjustmentType(type)) "adjust_edit?type=$type" else "invoice_edit?type=$type&copyFrom=0")
+            },
             modifier = Modifier.fillMaxWidth()
         ) { Text("+ فاتورة ${typeLabel(type)} جديدة") }
 
@@ -88,7 +95,7 @@ fun InvoicesScreen(nav: NavHostController, type: String) {
                     TitleWithBadge(inv.number, modeLabel(inv.mode), GreenPrimary)
                     Text(fmtDate(inv.date), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
                 }
-                val party = if (inv.type == InvType.SALE) {
+                val party = if (inv.type == InvType.SALE || inv.type == InvType.SALE_RETURN) {
                     "الزبون: ${inv.customerName.ifBlank { "زبون نقدي" }}"
                 } else "المورد: ${inv.supplierName.ifBlank { "-" }}"
                 Text(party, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
@@ -209,7 +216,7 @@ fun InvoicesScreen(nav: NavHostController, type: String) {
                             busy = false
                         }
                     }) { Icon(Icons.Filled.Image, contentDescription = "حفظ ومشاركة صورة", tint = GreenSecondary) }
-                    IconButton(onClick = {
+                    if (!com.bazar.app.util.isAdjustmentType(inv.type)) IconButton(onClick = {
                         nav.navigate("invoice_edit?type=${inv.type}&copyFrom=${inv.id}")
                     }) { Icon(Icons.Filled.ContentCopy, contentDescription = "نسخ الفاتورة", tint = GoldAccent) }
                     IconButton(onClick = { deleting = inv }) {

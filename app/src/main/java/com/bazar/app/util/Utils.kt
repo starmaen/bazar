@@ -58,7 +58,17 @@ fun modeLabel(mode: String): String = when (mode) {
     else -> mode
 }
 
-fun typeLabel(type: String): String = if (type == InvType.SALE) "بيع" else "شراء"
+fun typeLabel(type: String): String = when (type) {
+    InvType.SALE -> "بيع"
+    InvType.WASTE -> "تالف"
+    InvType.SALE_RETURN -> "مرتجع مبيعات"
+    InvType.PURCHASE_RETURN -> "مرتجع مشتريات"
+    else -> "شراء"
+}
+
+fun invoiceTitle(type: String, mode: String): String =
+    if (type == InvType.WASTE || type == InvType.SALE_RETURN || type == InvType.PURCHASE_RETURN) typeLabel(type)
+    else "فاتورة ${typeLabel(type)} - ${modeLabel(mode)}"
 
 fun payLabel(m: String): String = when (m) {
     PayMethod.CASH -> "نقدي"

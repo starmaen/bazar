@@ -19,6 +19,8 @@ import com.bazar.app.util.fmtQty
 import com.bazar.app.util.modeLabel
 import com.bazar.app.util.payLabel
 import com.bazar.app.util.buyerRemaining
+import com.bazar.app.util.extraCosts
+import com.bazar.app.util.invoiceTitle
 import com.bazar.app.util.payBase
 import com.bazar.app.util.round2
 import com.bazar.app.util.typeLabel
@@ -28,7 +30,8 @@ data class PrintData(
     val settings: Settings,
     val invoice: Invoice,
     val items: List<InvoiceItem>,
-    val payments: List<Payment>
+    val payments: List<Payment>,
+    val partyAddress: String = ""
 )
 
 object InvoiceRenderer {
@@ -103,7 +106,7 @@ object InvoiceRenderer {
         val inv = data.invoice
         val cur = s.currency
         val b = Builder()
-        val isSale = inv.type == InvType.SALE
+        val isSale = inv.type == InvType.SALE || inv.type == InvType.SALE_RETURN
 
         // Header band
         b.band(78f)
@@ -123,7 +126,7 @@ object InvoiceRenderer {
         b.gap(6f)
 
         // Title
-        val title = "فاتورة ${typeLabel(inv.type)} - ${modeLabel(inv.mode)}"
+        val title = invoiceTitle(inv.type, inv.mode)
         b.text(title, 15f, true, GREEN)
         b.text("رقم الفاتورة: ${inv.number}", 10.5f, true, INK, lineHeight = 17f)
         b.text("التاريخ: ${fmtDate(inv.date)}", 10f, false, INK, lineHeight = 15f)
@@ -132,6 +135,7 @@ object InvoiceRenderer {
         // Parties
         val partyLine = if (isSale) "الزبون: ${inv.customerName.ifBlank { "زبون نقدي" }}" else "المورد: ${inv.supplierName.ifBlank { "-" }}"
         b.text(partyLine, 10.5f, true, INK, lineHeight = 16f)
+        if (data.partyAddress.isNotBlank()) b.text("العنوان: ${data.partyAddress}", 10f, false, INK, lineHeight = 15f)
         if (inv.mode == InvMode.COMMISSION) {
             if (inv.farmerName.isNotBlank()) b.text("المورد (المزارع): ${inv.farmerName}", 10f, false, INK, lineHeight = 15f)
             if (inv.merchantName.isNotBlank()) b.text("التاجر (المشتري): ${inv.merchantName}", 10f, false, INK, lineHeight = 15f)
@@ -184,6 +188,11 @@ object InvoiceRenderer {
         if (inv.otherDiscounts > 0) totalLine("حسميات متفرقة", inv.otherDiscounts)
         if (inv.fees > 0) totalLine("أجور", inv.fees)
         if (inv.sellerDiscount > 0) totalLine("حسم بائع", inv.sellerDiscount)
+        if (inv.type == InvType.PURCHASE) {
+            if (inv.transportCost > 0) totalLine("أجور نقل وشحن (تُضاف للتكلفة)", inv.transportCost)
+            if (inv.laborCost > 0) totalLine("أجور عمال (تُضاف للتكلفة)", inv.laborCost)
+            if (inv.otherCost > 0) totalLine("نفقات ومصاريف أخرى (تُضاف للتكلفة)", inv.otherCost)
+        }
         b.gap(2f)
         b.band(24f)
         b.ops += TextOp(b.y - 6f, RIGHT - 4, "الصافي: ${fmtMoney(inv.net)} $cur", 12.5f, true, GREEN, Paint.Align.RIGHT)
@@ -339,10 +348,11 @@ object InvoiceRenderer {
         val sb = StringBuilder()
         if (s.companyName.isNotBlank()) sb.appendLine(s.companyName)
         if (s.phone.isNotBlank()) sb.appendLine("هاتف: ${s.phone}")
-        sb.appendLine("فاتورة ${typeLabel(inv.type)} - ${modeLabel(inv.mode)}  رقم: ${inv.number}")
+        sb.appendLine("${invoiceTitle(inv.type, inv.mode)}  رقم: ${inv.number}")
         sb.appendLine("التاريخ: ${fmtDate(inv.date)}")
-        if (inv.type == InvType.SALE) sb.appendLine("الزبون: ${inv.customerName.ifBlank { "زبون نقدي" }}")
+        if (inv.type == InvType.SALE || inv.type == InvType.SALE_RETURN) sb.appendLine("الزبون: ${inv.customerName.ifBlank { "زبون نقدي" }}")
         else sb.appendLine("المورد: ${inv.supplierName.ifBlank { "-" }}")
+        if (data.partyAddress.isNotBlank()) sb.appendLine("العنوان: ${data.partyAddress}")
         if (inv.mode == InvMode.COMMISSION) {
             sb.appendLine("المزارع: ${inv.farmerName} | التاجر: ${inv.merchantName} | العمولة: ${fmtQty(inv.commissionRate)}%")
         }
@@ -356,6 +366,9 @@ object InvoiceRenderer {
         if (inv.otherDiscounts > 0) sb.appendLine("حسميات متفرقة: ${fmtMoney(inv.otherDiscounts)} $cur")
         if (inv.fees > 0) sb.appendLine("أجور: ${fmtMoney(inv.fees)} $cur")
         if (inv.sellerDiscount > 0) sb.appendLine("حسم بائع: ${fmtMoney(inv.sellerDiscount)} $cur")
+        if (inv.type == InvType.PURCHASE && inv.extraCosts() > 0) {
+            sb.appendLine("مصاريف الشراء (نقل ${fmtMoney(inv.transportCost)} | عمال ${fmtMoney(inv.laborCost)} | أخرى ${fmtMoney(inv.otherCost)}): ${fmtMoney(inv.extraCosts())} $cur")
+        }
         sb.appendLine("الصافي: ${fmtMoney(inv.net)} $cur")
         sb.appendLine("طريقة الدفع: ${payLabel(inv.paymentMethod)} | المدفوع: ${fmtMoney(inv.paidAmount)} $cur")
         if (inv.mode == InvMode.COMMISSION && inv.type == InvType.SALE) {

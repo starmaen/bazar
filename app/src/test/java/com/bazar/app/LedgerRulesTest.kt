@@ -9,6 +9,7 @@ import com.bazar.app.data.PayMethod
 import com.bazar.app.data.LineSummary
 import com.bazar.app.util.commissionSettlement
 import com.bazar.app.util.computeTotals
+import com.bazar.app.util.landedValues
 import com.bazar.app.util.payBase
 import com.bazar.app.util.round2
 import org.junit.Assert.assertEquals
@@ -156,5 +157,68 @@ class LedgerRulesTest {
         assertEquals(500.0, debit(lines, farmer), 0.001)
         assertEquals(300.0, credit(lines, a.cash), 0.001)
         assertEquals(200.0, credit(lines, buyer), 0.001)
+    }
+
+    @Test
+    fun landedCostSpreadsExtraCostsPerKilo() {
+        // بضاعة 1000 على 100 كغ (بندورة 60 كغ بـ 600، خيار 40 كغ بـ 400) + مصاريف نقل وعمال 100
+        val v = landedValues(listOf(600.0, 400.0), listOf(60.0, 40.0), goodsNet = 1000.0, subtotal = 1000.0, extra = 100.0)
+        assertEquals(660.0, v[0], 0.001) // 600 + 60 كغ × 1 لكل كغ
+        assertEquals(440.0, v[1], 0.001)
+        assertEquals(11.0, v[0] / 60.0, 0.001) // تكلفة الكغ 10 + 1
+    }
+
+    @Test
+    fun landedCostRespectsPurchaseDiscounts() {
+        // خصم 10% على البضاعة (صافي 900 من 1000) + مصاريف 50 على 100 كغ
+        val v = landedValues(listOf(1000.0), listOf(100.0), goodsNet = 900.0, subtotal = 1000.0, extra = 50.0)
+        assertEquals(950.0, v[0], 0.001)
+    }
+
+    @Test
+    fun purchaseWithExtraCostsPostsToInventoryAndCash() {
+        val t = computeTotals(InvType.PURCHASE, InvMode.WHOLESALE, listOf(1000.0), 0.0, 0.0, 77.0, 0.0)
+        assertEquals(1000.0, t.net, 0.001) // «الأجور» لم تعد حسماً في الشراء
+        val inv = Invoice(type = InvType.PURCHASE, subtotal = t.subtotal, net = t.net, paidAmount = 0.0,
+            paymentMethod = PayMethod.CREDIT, transportCost = 60.0, laborCost = 30.0, otherCost = 10.0)
+        val lines = LedgerRules.purchase(inv, acc, farmer, extraCost = 100.0)
+        balanced(lines)
+        assertEquals(1100.0, debit(lines, acc.inventory), 0.001)
+        assertEquals(1000.0, credit(lines, farmer), 0.001)
+        assertEquals(100.0, credit(lines, acc.cash), 0.001)
+    }
+
+    private val acc2 = LedgerRules.Accounts(cash = 1, inventory = 2, sales = 3, cogs = 4, commissionRev = 5, feesRev = 6, spoilage = 7, salesReturns = 8)
+
+    @Test
+    fun wasteIsExpenseAtCost() {
+        val lines = LedgerRules.waste(acc2, 250.0, "تالف")
+        balanced(lines)
+        assertEquals(250.0, debit(lines, 7), 0.001)
+        assertEquals(250.0, credit(lines, 2), 0.001)
+    }
+
+    @Test
+    fun purchaseReturnReducesSupplierDebtAndBooksDifference() {
+        // المخزون بتكلفة 300 والمورد يخصم 260 فقط: خسارة 40
+        val lines = LedgerRules.purchaseReturn(acc2, farmer, refund = 260.0, costValue = 300.0, desc = "ر")
+        balanced(lines)
+        assertEquals(260.0, debit(lines, farmer), 0.001)
+        assertEquals(300.0, credit(lines, 2), 0.001)
+        assertEquals(40.0, debit(lines, 7), 0.001)
+        // المورد يخصم أكثر من التكلفة: ربح 20
+        val g = LedgerRules.purchaseReturn(acc2, farmer, refund = 320.0, costValue = 300.0, desc = "ر")
+        balanced(g)
+        assertEquals(20.0, credit(g, 7), 0.001)
+    }
+
+    @Test
+    fun saleReturnReversesSaleAndRestocksAtCost() {
+        val lines = LedgerRules.saleReturn(acc2, buyer, refund = 500.0, costValue = 380.0, desc = "م")
+        balanced(lines)
+        assertEquals(500.0, debit(lines, 8), 0.001)  // مردودات المبيعات
+        assertEquals(500.0, credit(lines, buyer), 0.001)
+        assertEquals(380.0, debit(lines, 2), 0.001)  // عودة المخزون بالتكلفة
+        assertEquals(380.0, credit(lines, 4), 0.001) // عكس تكلفة المبيعات
     }
 }

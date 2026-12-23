@@ -315,7 +315,11 @@ private fun StatementTab() {
         EmptyHint("اختر الطرف لعرض كشف الحساب")
         return
     }
+    val partyAddress = if (isCustomer) selectedCustomer?.address else selectedSupplier?.address
+    val partyPhone = if (isCustomer) selectedCustomer?.phone else selectedSupplier?.phone
     SectionCard(title = "كشف الحساب لسنة $year") {
+        if (!partyAddress.isNullOrBlank()) Text("العنوان: $partyAddress", style = MaterialTheme.typography.bodySmall)
+        if (!partyPhone.isNullOrBlank()) Text("هاتف: $partyPhone", style = MaterialTheme.typography.bodySmall)
         if (lines.isEmpty()) EmptyHint("لا توجد حركات")
         var running = 0.0
         lines.forEach { l ->
@@ -348,6 +352,7 @@ private fun StatementTab() {
             OutlinedButton(onClick = {
                 val sb = StringBuilder()
                 sb.appendLine("كشف حساب ${if (isCustomer) selectedCustomer?.name else selectedSupplier?.name} - سنة $year")
+                if (!partyAddress.isNullOrBlank()) sb.appendLine("العنوان: $partyAddress")
                 sb.appendLine("-------------------------")
                 var r = 0.0
                 lines.forEach { l ->
