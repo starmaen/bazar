@@ -13,7 +13,9 @@ object LedgerRules {
         val sales: Long,
         val cogs: Long,
         val commissionRev: Long,
-        val feesRev: Long
+        val feesRev: Long,
+        val spoilage: Long = 0,
+        val salesReturns: Long = 0
     )
 
     private fun dr(acc: Long, amount: Double, note: String = "") = EntryLine(accountId = acc, debit = amount, note = note)
@@ -61,24 +63,60 @@ object LedgerRules {
         return lines
     }
 
-    /** شراء: المخزون يُقيَّد بصافي ما ندفعه (بعد الحسميات) مقابل الصندوق أو المورد. */
-    fun purchase(inv: Invoice, a: Accounts, supplierAccountId: Long?): List<EntryLine> {
+    /**
+     * شراء: المخزون يُقيَّد بصافي ثمن البضاعة + مصاريف الشراء (نقل/عمال/نفقات)،
+     * مقابل الصندوق أو المورد للبضاعة، ومقابل الصندوق لمصاريف الشراء المدفوعة نقداً.
+     */
+    fun purchase(inv: Invoice, a: Accounts, supplierAccountId: Long?, extraCost: Double = 0.0): List<EntryLine> {
         val paid = round2(inv.paidAmount)
         val credit = round2(inv.net - paid)
+        val extra = round2(extraCost).coerceAtLeast(0.0)
         val lines = mutableListOf<EntryLine>()
-        lines += dr(a.inventory, inv.net, "مشتريات")
+        lines += dr(a.inventory, round2(inv.net + extra), "مشتريات" + if (extra > 0) " + مصاريف شراء" else "")
         if (paid > 0) lines += cr(a.cash, paid)
         if (credit > 0) {
             val sup = supplierAccountId ?: throw AccException("اختر المورد للشراء الآجل")
             lines += cr(sup, credit, "مستحق للمورد")
         }
+        if (extra > 0) lines += cr(a.cash, extra, "مصاريف شراء مدفوعة (نقل/عمال/نفقات)")
         return lines
     }
 
-    /** إيصال قبض: الصندوق/المصرف مدين وحساب الزبون دائن. إيصال دفع: حساب المورد مدين والصندوق/المصرف دائن. */
-    fun voucher(receipt: Boolean, moneyAccountId: Long, partyAccountId: Long, amount: Double, desc: String): List<EntryLine> =
-        if (receipt) listOf(dr(moneyAccountId, amount, desc), cr(partyAccountId, amount, desc))
-        else listOf(dr(partyAccountId, amount, desc), cr(moneyAccountId, amount, desc))
+    /** تالف: خسارة بتكلفة المادة (مصروف) مقابل المخزون. */
+    fun waste(a: Accounts, costValue: Double, desc: String): List<EntryLine> {
+        val c = round2(costValue)
+        if (c <= 0) return emptyList()
+        return listOf(dr(a.spoilage, c, desc), cr(a.inventory, c, desc))
+    }
+
+    /** مرتجع مشتريات إلى المورد: يُخفَّض دينه (أو يُستردّ نقداً) مقابل المخزون بالتكلفة، والفرق إلى حساب التالف والهالك. */
+    fun purchaseReturn(a: Accounts, counterpartAccountId: Long, refund: Double, costValue: Double, desc: String): List<EntryLine> {
+        val r = round2(refund)
+        val c = round2(costValue)
+        val diff = round2(r - c)
+        val lines = mutableListOf<EntryLine>()
+        if (r > 0) lines += dr(counterpartAccountId, r, desc)
+        if (c > 0) lines += cr(a.inventory, c, desc)
+        if (diff < 0) lines += dr(a.spoilage, -diff, "فرق مرتجع مشتريات")
+        if (diff > 0) lines += cr(a.spoilage, diff, "فرق مرتجع مشتريات")
+        return lines
+    }
+
+    /** مرتجع مبيعات من زبون: مردودات المبيعات مقابل الزبون/الصندوق، وإعادة البضاعة للمخزون بالتكلفة مقابل تكلفة المبيعات. */
+    fun saleReturn(a: Accounts, counterpartAccountId: Long, refund: Double, costValue: Double, desc: String): List<EntryLine> {
+        val r = round2(refund)
+        val c = round2(costValue)
+        val lines = mutableListOf<EntryLine>()
+        if (r > 0) {
+            lines += dr(a.salesReturns, r, desc)
+            lines += cr(counterpartAccountId, r, desc)
+        }
+        if (c > 0) {
+            lines += dr(a.inventory, c, desc)
+            lines += cr(a.cogs, c, desc)
+        }
+        return lines
+    }
 
     /**
      * تسوية المزارع في فاتورة العمولة: ما سُلِّم له نقداً من الصندوق، وما دفعه له التاجر مباشرة.
@@ -97,4 +135,9 @@ object LedgerRules {
         }
         return lines
     }
+
+    /** إيصال قبض: الصندوق/المصرف مدين وحساب الزبون دائن. إيصال دفع: حساب المورد مدين والصندوق/المصرف دائن. */
+    fun voucher(receipt: Boolean, moneyAccountId: Long, partyAccountId: Long, amount: Double, desc: String): List<EntryLine> =
+        if (receipt) listOf(dr(moneyAccountId, amount, desc), cr(partyAccountId, amount, desc))
+        else listOf(dr(partyAccountId, amount, desc), cr(moneyAccountId, amount, desc))
 }

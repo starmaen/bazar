@@ -10,6 +10,9 @@ import com.bazar.app.util.round2
 object InvType {
     const val SALE = "SALE"
     const val PURCHASE = "PURCHASE"
+    const val WASTE = "WASTE"                     // تالف من مخزون المركز
+    const val SALE_RETURN = "SALE_RETURN"         // مرتجع مبيعات (من زبون)
+    const val PURCHASE_RETURN = "PURCHASE_RETURN" // مرتجع مشتريات (إلى مورد)
 }
 
 object InvMode {
@@ -69,6 +72,8 @@ object AccCode {
     const val COMMISSION_REV = "4100"
     const val PURCH_DISC = "4200"
     const val COGS = "5000"
+    const val SALES_RETURNS = "4400" // مردودات المبيعات (مقابل الإيرادات)
+    const val SPOILAGE = "5200"      // تالف وهالك بضاعة
     const val FEES_REV = "4300" // رسوم وأجور محمّلة على الموردين (في بيع العمولة)
 }
 
@@ -94,7 +99,8 @@ data class Customer(
     val category: String = PartyCat.CONSUMER,
     val openingBalance: Double = 0.0, // ما على الزبون من دين أول المدة
     val accountId: Long = 0,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val address: String = ""
 )
 
 @Entity(tableName = "suppliers")
@@ -105,7 +111,8 @@ data class Supplier(
     val category: String = PartyCat.SUPPLIER_WHOLESALE,
     val openingBalance: Double = 0.0, // ما علينا للمورد أول المدة
     val accountId: Long = 0,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val address: String = ""
 )
 
 @Entity(tableName = "warehouses")
@@ -169,7 +176,10 @@ data class Invoice(
     val notes: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val paidToFarmer: Double = 0.0,   // عمولة: ما سُلِّم للمزارع نقداً من الصندوق
-    val directToFarmer: Double = 0.0  // عمولة: ما دفعه التاجر للمزارع مباشرة
+    val directToFarmer: Double = 0.0, // عمولة: ما دفعه التاجر للمزارع مباشرة
+    val transportCost: Double = 0.0,  // شراء: أجور نقل وشحن (تُضاف إلى التكلفة)
+    val laborCost: Double = 0.0,      // شراء: أجور عمال
+    val otherCost: Double = 0.0       // شراء: نفقات ومصاريف إضافية أخرى
 )
 
 @Entity(tableName = "invoice_items")

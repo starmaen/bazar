@@ -42,6 +42,7 @@ import com.bazar.app.util.commissionSettlement
 import com.bazar.app.util.computeTotals
 import com.bazar.app.util.isCommissionSale
 import com.bazar.app.util.isConsignmentReceipt
+import com.bazar.app.util.landedValues
 import com.bazar.app.util.fmtDate
 import com.bazar.app.util.fmtMoney
 import com.bazar.app.util.fmtQty
@@ -120,6 +121,9 @@ fun InvoiceEditorScreen(
     var paidNow by remember { mutableStateOf("") }
     var farmerCashText by remember { mutableStateOf("") }
     var directText by remember { mutableStateOf("") }
+    var transportText by remember { mutableStateOf("") }
+    var laborText by remember { mutableStateOf("") }
+    var otherCostText by remember { mutableStateOf("") }
     var instCount by remember { mutableStateOf("3") }
     var instFirstDate by remember { mutableStateOf(addMonths(System.currentTimeMillis(), 1)) }
     var notes by remember { mutableStateOf("") }
@@ -144,6 +148,9 @@ fun InvoiceEditorScreen(
             if (inv != null) {
                 val its = repo.db.invoiceDao().items(copyFrom)
                 mode = normalizeMode(type, inv.mode)
+                if (inv.transportCost > 0) transportText = round2(inv.transportCost).toString()
+                if (inv.laborCost > 0) laborText = round2(inv.laborCost).toString()
+                if (inv.otherCost > 0) otherCostText = round2(inv.otherCost).toString()
                 customerId = inv.customerId
                 supplierId = inv.supplierId
                 commissionRate = fmtQty(inv.commissionRate)
@@ -183,7 +190,7 @@ fun InvoiceEditorScreen(
         .mapValues { e -> round2(e.value.sumOf { it.remaining() }) }
         .filter { it.value > 0 }
     val itemOptions: List<Pair<String, String>> =
-        if (type == InvType.SALE && !isCommission) stockRows.filter { it.qty > 0 }.map { it.name to "متاح ${fmtQty(it.qty)} كغ" }
+        if (type == InvType.SALE && !isCommission) stockRows.filter { it.qty > 0 }.map { it.name to "متاح ${fmtQty(it.qty)} كغ | تكلفة ${fmtMoney(it.cost)}" }
         else if (isCommission) consAvail.map { it.key to "أمانة المزارع: متاح ${fmtQty(it.value)} كغ" } +
             allItems.map { it.name }.filter { it !in consAvail.keys }.map { it to "" }
         else allItems.map { it.name to "" }
@@ -229,6 +236,10 @@ fun InvoiceEditorScreen(
     val paid = if (isCommission) cs.toBox
     else if (paymentMethod == PayMethod.CASH) payBase.coerceAtLeast(0.0) else parseNum(paidNow).coerceIn(0.0, payBase.coerceAtLeast(0.0))
     val remaining = if (isCommission) cs.buyerRemaining else round2(payBase - paid)
+    // مصاريف الشراء (نقل/عمال/نفقات) تُضاف إلى تكلفة المواد موزعةً على الكيلوغرامات
+    val extraTotal = if (type == InvType.PURCHASE && !isReceipt) round2(parseNum(transportText) + parseNum(laborText) + parseNum(otherCostText)) else 0.0
+    val itemWeights = items.map { parseNum(it.weight) }
+    val landed = landedValues(itemTotals, itemWeights, net, subtotal, extraTotal)
     val instN = parseNum(instCount).toInt().coerceIn(1, 60)
     val schedule = if (paymentMethod == PayMethod.INSTALLMENT && remaining > 0) buildSchedule(remaining, instN, instFirstDate) else emptyList()
 
@@ -428,6 +439,43 @@ fun InvoiceEditorScreen(
             ) { Text("+ إضافة صنف") }
         }
 
+        if (type == InvType.SALE && !isCommission) {
+            // تكلفة المواد والربح: للتاجر فقط، لا تظهر في الفاتورة المطبوعة
+            val analysis = items.mapNotNull { d ->
+                val n = d.name.trim()
+                val w = parseNum(d.weight)
+                if (n.isEmpty() || w <= 0) null else Triple(n, w, parseNum(d.price)) to (stockRows.firstOrNull { it.name == n }?.cost ?: 0.0)
+            }
+            if (analysis.isNotEmpty()) {
+                SectionCard(title = "تكلفة المواد والربح (للتاجر فقط)") {
+                    analysis.forEach { (t, cost) ->
+                        val (n, _, price) = t
+                        KvRow(n, "التكلفة ${fmtMoney(cost)} | البيع ${fmtMoney(price)} $cur")
+                        if (price > 0 && price < cost) {
+                            Text(
+                                "خسارة ${fmtMoney(cost - price)} للكغ. أقل سعر دون خسارة: ${fmtMoney(cost)}",
+                                style = MaterialTheme.typography.labelMedium, color = RedAccent
+                            )
+                        } else if (price > 0) {
+                            val pct = if (cost > 0) ((price - cost) / cost * 100).toInt() else 0
+                            Text(
+                                "ربح ${fmtMoney(price - cost)} للكغ" + if (cost > 0) " ($pct% فوق التكلفة)" else "",
+                                style = MaterialTheme.typography.labelMedium, color = GreenPrimary
+                            )
+                        }
+                    }
+                    val totalCost = round2(analysis.sumOf { (t, c) -> t.second * c })
+                    androidx.compose.material3.HorizontalDivider(color = GreenPale)
+                    KvRow("إجمالي تكلفة البضاعة", "${fmtMoney(totalCost)} $cur")
+                    KvRow("صافي البيع", "${fmtMoney(net)} $cur")
+                    KvRow(
+                        "الربح المتوقع", "${fmtMoney(net - totalCost)} $cur", bold = true,
+                        valueColor = if (net - totalCost < 0) RedAccent else GreenPrimary
+                    )
+                }
+            }
+        }
+
         if (!isReceipt) {
         SectionCard(title = "الحسميات والصافي") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -435,7 +483,7 @@ fun InvoiceEditorScreen(
                     otherDiscounts, { otherDiscounts = it }, "حسميات متفرقة", numeric = true,
                     modifier = Modifier.weight(1f)
                 )
-                AppTextField(
+                if (type == InvType.SALE) AppTextField(
                     fees, { fees = it }, "أجور", numeric = true, modifier = Modifier.weight(1f)
                 )
             }
@@ -453,6 +501,33 @@ fun InvoiceEditorScreen(
                 KvRow("صافي المستحق للمزارع", "${fmtMoney(net)} $cur", bold = true, valueColor = GreenPrimary)
             } else {
                 KvRow("الصافي", "${fmtMoney(net)} $cur", bold = true, valueColor = GreenPrimary)
+            }
+        }
+
+        if (type == InvType.PURCHASE) {
+            SectionCard(title = "مصاريف الشراء (تُضاف إلى تكلفة المواد)") {
+                AppTextField(transportText, { transportText = it }, "أجور نقل وشحن", numeric = true)
+                AppTextField(laborText, { laborText = it }, "أجور عمال", numeric = true)
+                AppTextField(otherCostText, { otherCostText = it }, "نفقات ومصاريف إضافية أخرى", numeric = true)
+                androidx.compose.material3.HorizontalDivider(color = GreenPale)
+                KvRow("إجمالي المصاريف", "${fmtMoney(extraTotal)} $cur")
+                KvRow("تكلفة الفاتورة الكلية (بضاعة + مصاريف)", "${fmtMoney(net + extraTotal)} $cur", bold = true, valueColor = GreenPrimary)
+                val totalKg = itemWeights.sum()
+                if (totalKg > 0) {
+                    KvRow("متوسط تكلفة الكغ بعد المصاريف", "${fmtMoney((net + extraTotal) / totalKg)} $cur")
+                    items.forEachIndexed { i, d ->
+                        if (d.name.isNotBlank() && itemWeights[i] > 0) {
+                            Text(
+                                "${d.name}: ${fmtMoney(landed[i] / itemWeights[i])} $cur للكغ",
+                                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                Text(
+                    "تُدفع المصاريف من الصندوق وتُرحَّل مع الفاتورة، وتُوزَّع على الكيلوغرامات فتُضاف تلقائياً إلى سعر تكلفة كل مادة.",
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
@@ -553,6 +628,9 @@ fun InvoiceEditorScreen(
                             paidAmount = paid,
                             paidToFarmer = if (isCommission) cs.farmerCash else 0.0,
                             directToFarmer = if (isCommission) cs.direct else 0.0,
+                            transportCost = if (type == InvType.PURCHASE && !isReceipt) parseNum(transportText) else 0.0,
+                            laborCost = if (type == InvType.PURCHASE && !isReceipt) parseNum(laborText) else 0.0,
+                            otherCost = if (type == InvType.PURCHASE && !isReceipt) parseNum(otherCostText) else 0.0,
                             paymentMethod = paymentMethod,
                             warehouseId = selectedWarehouse.id,
                             notes = notes.trim(),

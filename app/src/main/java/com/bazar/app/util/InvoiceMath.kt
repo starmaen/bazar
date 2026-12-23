@@ -45,7 +45,8 @@ fun computeTotals(
     val commissionSale = isCommissionSale(type, mode)
     val comm = if (commissionSale) round2(commission).coerceIn(0.0, subtotal) else 0.0
     val o = round2(other).coerceAtLeast(0.0)
-    val f = round2(fees).coerceAtLeast(0.0)
+    // في الشراء «الأجور» لم تعد حسماً: صارت مصاريف شراء تُضاف إلى التكلفة (نقل/عمال/نفقات)
+    val f = if (type == InvType.PURCHASE) 0.0 else round2(fees).coerceAtLeast(0.0)
     val sd = round2(sellerDiscount).coerceAtLeast(0.0)
     val net = round2(subtotal - comm - o - f - sd)
     val payBase = if (commissionSale) round2(subtotal - sd) else net
@@ -92,3 +93,22 @@ fun commissionSettlement(
 
 /** المتبقي على الطرف الدافع للفاتورة بعد المدفوع للصندوق والدفع المباشر للمزارع. */
 fun Invoice.buyerRemaining(): Double = round2(payBase() - paidAmount - directToFarmer)
+
+fun isAdjustmentType(type: String): Boolean =
+    type == InvType.WASTE || type == InvType.SALE_RETURN || type == InvType.PURCHASE_RETURN
+
+/** مجموع مصاريف الشراء المضافة للتكلفة: نقل وشحن + عمال + نفقات أخرى. */
+fun Invoice.extraCosts(): Double = round2(transportCost + laborCost + otherCost)
+
+/**
+ * التكلفة الواصلة (Landed cost): قيمة كل بند = ثمن البضاعة الصافي بعد الحسميات + حصته من مصاريف الشراء،
+ * والمصاريف توزَّع بالتساوي على الكيلوغرامات (كل كغ يتحمل النسبة نفسها).
+ */
+fun landedValues(lineTotals: List<Double>, weights: List<Double>, goodsNet: Double, subtotal: Double, extra: Double): List<Double> {
+    val ratio = if (subtotal > 0) goodsNet / subtotal else 1.0
+    val totalW = weights.sum()
+    return lineTotals.indices.map { i ->
+        val share = if (totalW > 0) extra * weights[i] / totalW else 0.0
+        round2(lineTotals[i] * ratio + share)
+    }
+}

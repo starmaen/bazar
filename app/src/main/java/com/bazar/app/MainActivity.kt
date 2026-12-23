@@ -68,6 +68,8 @@ import com.bazar.app.license.LicenseManager
 import com.bazar.app.license.LicenseStatus
 import com.bazar.app.license.OwnerSession
 import com.bazar.app.ui.CashBookScreen
+import com.bazar.app.ui.AdjustmentScreen
+import androidx.compose.material.icons.filled.DeleteSweep
 import com.bazar.app.ui.VoucherEditorScreen
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import com.bazar.app.data.InvType
@@ -151,6 +153,10 @@ fun AppNav() {
             OwnerVaultScreen(onExit = { OwnerSession.clear(); nav.popBackStack() })
         }
         composable("cashbook") { CashBookScreen(nav) }
+        composable(
+            "adjust_edit?type={type}",
+            arguments = listOf(navArgument("type") { type = NavType.StringType; defaultValue = "WASTE" })
+        ) { entry -> AdjustmentScreen(nav, entry.arguments?.getString("type") ?: "WASTE") }
         composable(
             "voucher_edit?kind={kind}&invoiceId={invoiceId}&paymentId={paymentId}&customerId={customerId}&supplierId={supplierId}",
             arguments = listOf(
@@ -269,7 +275,10 @@ fun HomeScreen(nav: NavHostController) {
                     "بيع بالعمولة", "سمسرة: مورد ومشترٍ وتسوية", Icons.Filled.LocalOffer,
                     GoldAccent, Modifier.weight(1f)
                 ) { nav.navigate("invoice_edit?type=${InvType.SALE}&copyFrom=0&mode=COMMISSION") }
-                Spacer(Modifier.weight(1f))
+                HomeTile(
+                    "تالف ومرتجع", "تالف، مرتجع مبيعات ومشتريات", Icons.Filled.DeleteSweep,
+                    MaterialTheme.colorScheme.error, Modifier.weight(1f)
+                ) { nav.navigate("adjust_edit?type=WASTE") }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 HomeTile("فواتير البيع", "عرض وطباعة ومشاركة", Icons.Filled.Storefront, MaterialTheme.colorScheme.tertiary, Modifier.weight(1f)) {

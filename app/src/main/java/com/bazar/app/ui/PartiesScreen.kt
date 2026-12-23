@@ -68,6 +68,7 @@ fun CustomersScreen(nav: NavHostController) {
                         Text(c.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         Text(customerCatLabel(c.category), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         if (c.phone.isNotBlank()) Text("هاتف: ${c.phone}", style = MaterialTheme.typography.bodySmall)
+                        if (c.address.isNotBlank()) Text("العنوان: ${c.address}", style = MaterialTheme.typography.bodySmall)
                         val text = when {
                             bal > 0.001 -> "عليه دين: ${fmtMoney(bal)} $cur"
                             bal < -0.001 -> "له رصيد: ${fmtMoney(-bal)} $cur"
@@ -97,15 +98,16 @@ fun CustomersScreen(nav: NavHostController) {
             isSupplier = false,
             initialName = editing?.name ?: "",
             initialPhone = editing?.phone ?: "",
+            initialAddress = editing?.address ?: "",
             initialCat = editing?.category ?: CUSTOMER_CATS.first(),
             initialOpening = editing?.openingBalance ?: 0.0,
             openingLabel = "دين أول المدة على الزبون",
             onDismiss = { showDialog = false },
-            onSave = { name, phone, cat, opening ->
+            onSave = { name, phone, cat, opening, address ->
                 scope.launch {
                     try {
-                        if (editing == null) repo.addCustomer(name, phone, cat, opening)
-                        else repo.updateCustomer(editing!!.copy(name = name, phone = phone, category = cat, openingBalance = opening))
+                        if (editing == null) repo.addCustomer(name, phone, cat, opening, address)
+                        else repo.updateCustomer(editing!!.copy(name = name, phone = phone, category = cat, openingBalance = opening, address = address))
                         showDialog = false
                     } catch (e: AccException) {
                         Toast.makeText(ctx, e.message, Toast.LENGTH_SHORT).show()
@@ -160,6 +162,7 @@ fun SuppliersScreen(nav: NavHostController) {
                         Text(s.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         Text(supplierCatLabel(s.category), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         if (s.phone.isNotBlank()) Text("هاتف: ${s.phone}", style = MaterialTheme.typography.bodySmall)
+                        if (s.address.isNotBlank()) Text("العنوان: ${s.address}", style = MaterialTheme.typography.bodySmall)
                         val text = when {
                             bal < -0.001 -> "له علينا: ${fmtMoney(-bal)} $cur"
                             bal > 0.001 -> "له رصيد لنا: ${fmtMoney(bal)} $cur"
@@ -189,15 +192,16 @@ fun SuppliersScreen(nav: NavHostController) {
             isSupplier = true,
             initialName = editing?.name ?: "",
             initialPhone = editing?.phone ?: "",
+            initialAddress = editing?.address ?: "",
             initialCat = editing?.category ?: SUPPLIER_CATS.first(),
             initialOpening = editing?.openingBalance ?: 0.0,
             openingLabel = "دين أول المدة للمورد",
             onDismiss = { showDialog = false },
-            onSave = { name, phone, cat, opening ->
+            onSave = { name, phone, cat, opening, address ->
                 scope.launch {
                     try {
-                        if (editing == null) repo.addSupplier(name, phone, cat, opening)
-                        else repo.updateSupplier(editing!!.copy(name = name, phone = phone, category = cat, openingBalance = opening))
+                        if (editing == null) repo.addSupplier(name, phone, cat, opening, address)
+                        else repo.updateSupplier(editing!!.copy(name = name, phone = phone, category = cat, openingBalance = opening, address = address))
                         showDialog = false
                     } catch (e: AccException) {
                         Toast.makeText(ctx, e.message, Toast.LENGTH_SHORT).show()
@@ -228,14 +232,16 @@ private fun PartyDialog(
     isSupplier: Boolean,
     initialName: String,
     initialPhone: String,
+    initialAddress: String,
     initialCat: String,
     initialOpening: Double,
     openingLabel: String,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, Double) -> Unit
+    onSave: (String, String, String, Double, String) -> Unit
 ) {
     var name by remember { mutableStateOf(initialName) }
     var phone by remember { mutableStateOf(initialPhone) }
+    var address by remember { mutableStateOf(initialAddress) }
     var cat by remember { mutableStateOf(initialCat) }
     var opening by remember { mutableStateOf(if (initialOpening == 0.0) "" else initialOpening.toString()) }
     val cats = if (isSupplier) SUPPLIER_CATS else CUSTOMER_CATS
@@ -248,6 +254,7 @@ private fun PartyDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 AppTextField(name, { name = it }, "الاسم")
                 AppTextField(phone, { phone = it }, "رقم الهاتف", numeric = true)
+                AppTextField(address, { address = it }, "العنوان")
                 DropdownField(
                     label = "التصنيف",
                     selected = cat,
@@ -264,7 +271,7 @@ private fun PartyDialog(
                 if (name.isBlank()) {
                     error = "أدخل الاسم"
                 } else {
-                    onSave(name.trim(), phone.trim(), cat, parseNum(opening))
+                    onSave(name.trim(), phone.trim(), cat, parseNum(opening), address.trim())
                 }
             }) { Text("حفظ") }
         },

@@ -3,10 +3,13 @@ package com.bazar.app.data
 import androidx.room.withTransaction
 import com.bazar.app.util.AccException
 import com.bazar.app.util.commissionSettlement
+import com.bazar.app.util.extraCosts
+import com.bazar.app.util.landedValues
 import com.bazar.app.util.computeTotals
 import com.bazar.app.util.fmtQty
 import com.bazar.app.util.isCommissionSale
 import com.bazar.app.util.isConsignmentReceipt
+import com.bazar.app.util.typeLabel
 import com.bazar.app.util.voucherMethodLabel
 import com.bazar.app.util.endOfYear
 import com.bazar.app.util.round2
@@ -56,7 +59,9 @@ class Repository(val db: AppDatabase) {
             Account(code = AccCode.COMMISSION_REV, name = "إيرادات العمولة", type = AccType.REVENUE, isSystem = true),
             Account(code = AccCode.PURCH_DISC, name = "حسميات وخصومات مشتريات", type = AccType.REVENUE, isSystem = true),
             Account(code = AccCode.FEES_REV, name = "أجور وحسميات محمّلة على الموردين", type = AccType.REVENUE, isSystem = true),
+            Account(code = AccCode.SALES_RETURNS, name = "مردودات المبيعات", type = AccType.REVENUE, isSystem = true),
             Account(code = AccCode.COGS, name = "تكلفة المبيعات", type = AccType.EXPENSE, isSystem = true),
+            Account(code = AccCode.SPOILAGE, name = "تالف وهالك بضاعة", type = AccType.EXPENSE, isSystem = true),
             Account(code = "5100", name = "أجور نقل", type = AccType.EXPENSE, isSystem = true),
             Account(code = "5110", name = "أجور عمال", type = AccType.EXPENSE, isSystem = true),
             Account(code = "5120", name = "رواتب", type = AccType.EXPENSE, isSystem = true),
@@ -78,13 +83,13 @@ class Repository(val db: AppDatabase) {
     suspend fun settings(): Settings = settingsDao.get() ?: Settings()
 
     // ---------------- Customers ----------------
-    suspend fun addCustomer(name: String, phone: String, category: String, opening: Double): Long =
+    suspend fun addCustomer(name: String, phone: String, category: String, opening: Double, address: String = ""): Long =
         mutex.withLock {
             val accId = accountDao.insert(
                 Account(code = "1100", name = "زبون: $name", type = AccType.ASSET, partyType = "CUSTOMER")
             )
             val id = customerDao.insert(
-                Customer(name = name, phone = phone, category = category, openingBalance = opening, accountId = accId)
+                Customer(name = name, phone = phone, category = category, openingBalance = opening, accountId = accId, address = address)
             )
             val acc = accountDao.getById(accId)!!
             accountDao.update(acc.copy(partyId = id))
@@ -104,13 +109,13 @@ class Repository(val db: AppDatabase) {
     }
 
     // ---------------- Suppliers ----------------
-    suspend fun addSupplier(name: String, phone: String, category: String, opening: Double): Long =
+    suspend fun addSupplier(name: String, phone: String, category: String, opening: Double, address: String = ""): Long =
         mutex.withLock {
             val accId = accountDao.insert(
                 Account(code = "2100", name = "مورد: $name", type = AccType.LIABILITY, partyType = "SUPPLIER")
             )
             val id = supplierDao.insert(
-                Supplier(name = name, phone = phone, category = category, openingBalance = opening, accountId = accId)
+                Supplier(name = name, phone = phone, category = category, openingBalance = opening, accountId = accId, address = address)
             )
             val acc = accountDao.getById(accId)!!
             accountDao.update(acc.copy(partyId = id))
@@ -262,6 +267,9 @@ class Repository(val db: AppDatabase) {
     suspend fun nextNumber(type: String, year: Int, mode: String = InvMode.WHOLESALE): String {
         val letter = when {
             isConsignmentReceipt(type, mode) -> "أ"
+            type == InvType.WASTE -> "ت"
+            type == InvType.SALE_RETURN -> "م"
+            type == InvType.PURCHASE_RETURN -> "ر"
             type == InvType.SALE -> "ب"
             else -> "ش"
         }
@@ -277,7 +285,9 @@ class Repository(val db: AppDatabase) {
         sales = accId(AccCode.SALES),
         cogs = accId(AccCode.COGS),
         commissionRev = accId(AccCode.COMMISSION_REV),
-        feesRev = accId(AccCode.FEES_REV)
+        feesRev = accId(AccCode.FEES_REV),
+        spoilage = accId(AccCode.SPOILAGE),
+        salesReturns = accId(AccCode.SALES_RETURNS)
     )
 
     /**
@@ -331,6 +341,9 @@ class Repository(val db: AppDatabase) {
                     otherDiscounts = t.other, fees = t.fees, sellerDiscount = t.sellerDiscount, net = t.net,
                     paidAmount = paid, warehouseId = warehouseId,
                     paidToFarmer = cs?.farmerCash ?: 0.0, directToFarmer = cs?.direct ?: 0.0,
+                    transportCost = if (draft.type == InvType.PURCHASE && !receipt) round2(draft.transportCost).coerceAtLeast(0.0) else 0.0,
+                    laborCost = if (draft.type == InvType.PURCHASE && !receipt) round2(draft.laborCost).coerceAtLeast(0.0) else 0.0,
+                    otherCost = if (draft.type == InvType.PURCHASE && !receipt) round2(draft.otherCost).coerceAtLeast(0.0) else 0.0,
                     paymentMethod = if (receipt) PayMethod.CASH else draft.paymentMethod,
                     customerName = customer?.name ?: draft.customerName,
                     supplierName = supplier?.name ?: draft.supplierName,
@@ -396,12 +409,93 @@ class Repository(val db: AppDatabase) {
 
     private suspend fun postPurchaseEntry(inv: Invoice, items: List<InvoiceItem>, supplier: Supplier?) {
         val acc = ledgerAccounts()
-        val lines = LedgerRules.purchase(inv, acc, supplier?.accountId)
-        postEntry(inv.date, "فاتورة شراء ${inv.number} - ${inv.supplierName}", RefType.INVOICE, inv.id, lines)
-        // تكلفة المخزون بصافي ما ندفعه بعد الحسميات
-        val ratio = if (inv.subtotal > 0) inv.net / inv.subtotal else 1.0
-        for (row in items) {
-            stockIn(row.name, inv.warehouseId, row.weight, round2(row.total * ratio), inv.date, inv.id, "فاتورة شراء ${inv.number}")
+        val extra = inv.extraCosts()
+        val lines = LedgerRules.purchase(inv, acc, supplier?.accountId, extra)
+        postEntry(
+            inv.date,
+            "فاتورة شراء ${inv.number} - ${inv.supplierName}" + if (extra > 0) " (+ مصاريف شراء ${fmtQty(extra)})" else "",
+            RefType.INVOICE, inv.id, lines
+        )
+        // تكلفة المخزون = صافي ثمن البضاعة + حصة كل كغ من مصاريف الشراء (النقل والعمال والنفقات)
+        val values = landedValues(items.map { it.total }, items.map { it.weight }, inv.net, inv.subtotal, extra)
+        items.forEachIndexed { i, row ->
+            stockIn(row.name, inv.warehouseId, row.weight, values[i], inv.date, inv.id, "فاتورة شراء ${inv.number}")
+        }
+    }
+
+    // ---------------- تالف ومرتجع ----------------
+    data class AdjustmentLine(val name: String, val weight: Double, val price: Double)
+
+    /**
+     * فاتورة تالف أو مرتجع لمخزون المركز (الأمانات تخرج تلقائياً من مخزون الأمانات ولها شاشتها).
+     * - WASTE: يخرج من المخزون ويُحتسب خسارة (تالف وهالك) بالتكلفة.
+     * - PURCHASE_RETURN: يخرج من المخزون ويُخفَّض دين المورد (أو يُستردّ نقداً) بالسعر المدخل، والفرق عن التكلفة للتالف والهالك.
+     * - SALE_RETURN: يعود للمخزون بالتكلفة ويُخفَّض دين الزبون (أو يُردّ نقداً) بالسعر المدخل (مردودات مبيعات).
+     */
+    suspend fun saveAdjustment(
+        type: String, date: Long, warehouseId: Long, partyId: Long?, lines: List<AdjustmentLine>,
+        settleCash: Boolean, notes: String
+    ): Long = mutex.withLock {
+        db.withTransaction {
+            if (type != InvType.WASTE && type != InvType.SALE_RETURN && type != InvType.PURCHASE_RETURN)
+                throw AccException("نوع غير صالح")
+            val rows = lines.filter { it.name.trim().isNotEmpty() && it.weight > 0 }.map { it.copy(name = it.name.trim()) }
+            if (rows.isEmpty()) throw AccException("أضف مادة واحدة على الأقل مع الكمية")
+            val wh = if (warehouseId > 0) warehouseId else warehouseDao.getAll().first().id
+            val customer = if (type == InvType.SALE_RETURN) partyId?.let { customerDao.getById(it) } else null
+            val supplier = if (type == InvType.PURCHASE_RETURN) partyId?.let { supplierDao.getById(it) } else null
+            if (type == InvType.SALE_RETURN && !settleCash && customer == null) throw AccException("اختر الزبون لتسوية المرتجع على حسابه")
+            if (type == InvType.PURCHASE_RETURN && !settleCash && supplier == null) throw AccException("اختر المورد لتسوية المرتجع على حسابه")
+
+            val costs = rows.map { itemDao.findByName(it.name)?.cost ?: 0.0 }
+            val costValue = round2(rows.indices.sumOf { round2(rows[it].weight * costs[it]) })
+            val priced = rows.mapIndexed { i, r ->
+                val p = when (type) {
+                    InvType.WASTE -> costs[i]
+                    InvType.PURCHASE_RETURN -> if (r.price > 0) r.price else costs[i]
+                    else -> r.price
+                }
+                r.copy(price = p)
+            }
+            if (type == InvType.SALE_RETURN && priced.any { it.price <= 0 }) throw AccException("أدخل سعر الكغ للمرتجع (ما يُرَدّ للزبون)")
+            val value = round2(priced.sumOf { round2(it.weight * it.price) })
+
+            val year = yearOf(date)
+            val inv = Invoice(
+                number = nextNumber(type, year), type = type, mode = InvMode.WHOLESALE, date = date,
+                customerId = customer?.id, supplierId = supplier?.id,
+                customerName = customer?.name ?: "", supplierName = supplier?.name ?: "",
+                subtotal = value, net = value, paidAmount = value,
+                paymentMethod = if (settleCash) PayMethod.CASH else PayMethod.CREDIT,
+                warehouseId = wh, notes = notes.trim()
+            )
+            val invId = invoiceDao.insert(inv)
+            invoiceDao.insertItems(priced.mapIndexed { i, r ->
+                InvoiceItem(invoiceId = invId, seq = i + 1, name = r.name, weight = r.weight, unitPrice = r.price, total = round2(r.weight * r.price))
+            })
+
+            val acc = ledgerAccounts()
+            val label = typeLabel(type)
+            val note = "$label ${inv.number}"
+            when (type) {
+                InvType.WASTE -> {
+                    for (r in priced) stockOut(r.name, wh, r.weight, date, invId, note)
+                    postEntry(date, "$note - تالف وهالك بضاعة", RefType.INVOICE, invId, LedgerRules.waste(acc, costValue, note))
+                }
+                InvType.PURCHASE_RETURN -> {
+                    for (r in priced) stockOut(r.name, wh, r.weight, date, invId, note)
+                    val counterpart = if (settleCash) acc.cash else supplier!!.accountId
+                    postEntry(date, "$note - ${supplier?.name ?: "استرداد نقدي"}", RefType.INVOICE, invId,
+                        LedgerRules.purchaseReturn(acc, counterpart, value, costValue, note))
+                }
+                else -> {
+                    for ((i, r) in priced.withIndex()) stockIn(r.name, wh, r.weight, round2(r.weight * costs[i]), date, invId, note)
+                    val counterpart = if (settleCash) acc.cash else customer!!.accountId
+                    postEntry(date, "$note - ${customer?.name ?: "ردّ نقدي"}", RefType.INVOICE, invId,
+                        LedgerRules.saleReturn(acc, counterpart, value, costValue, note))
+                }
+            }
+            invId
         }
     }
 
