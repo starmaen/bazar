@@ -135,4 +135,9 @@ object LedgerRules {
         }
         return lines
     }
+
+    /** إيصال قبض: الصندوق/المصرف مدين وحساب الزبون دائن. إيصال دفع: حساب المورد مدين والصندوق/المصرف دائن. */
+    fun voucher(receipt: Boolean, moneyAccountId: Long, partyAccountId: Long, amount: Double, desc: String): List<EntryLine> =
+        if (receipt) listOf(dr(moneyAccountId, amount, desc), cr(partyAccountId, amount, desc))
+        else listOf(dr(partyAccountId, amount, desc), cr(moneyAccountId, amount, desc))
 }
